@@ -43,6 +43,7 @@ export interface CatalogModel {
   previewUrl?: string;
   isActive: boolean;
   isPremium?: boolean;
+  isBuiltIn?: boolean;
 }
 
 export type CreateModelInput = Omit<CatalogModel, 'id'>;
@@ -141,6 +142,8 @@ export interface KitchenSpec {
   handleColor: string;
   hasUnderCabinetLed?: boolean;
   ledIntensity?: number;
+  hasBacksplash?: boolean;
+  countertopOverhangCm?: number;
 }
 
 export interface ParametricFurnitureConfig {

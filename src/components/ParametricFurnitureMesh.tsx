@@ -1363,7 +1363,7 @@ function KitchenGeometry({
   const baseD = Math.max(0.45, spec.depthCm / 100);
   const plinthH = Math.max(0, Math.min(0.2, spec.plinthHeightCm / 100));
   const topT = Math.max(0.015, spec.countertopThicknessCm / 100);
-  const overhang = Math.max(0, spec.countertopOverhangCm / 100);
+ const overhang = Math.max(0, (spec.countertopOverhangCm ?? 0) / 100);
   const baseTotalH = Math.max(0.65, spec.baseHeightCm / 100);
   const baseBoxH = Math.max(0.45, baseTotalH - plinthH - topT);
 
