@@ -637,6 +637,7 @@ export async function saveScene(payload: {
   title: string;
   objects: SavedScene['objects'];
   room?: RoomConfig;
+  walls?: any[];
 }): Promise<{ id: string; title: string }> {
   const res = await fetch(buildUrl('save_scene'), {
     method: 'POST',
@@ -648,6 +649,15 @@ export async function saveScene(payload: {
     'Неуспешно запазване на проекта.'
   );
   return { id: data.id, title: data.title };
+}
+
+export async function deleteScene(id: string): Promise<void> {
+  const res = await fetch(buildUrl('delete_scene'), {
+    method: 'POST',
+    headers: buildHeaders(undefined, true),
+    body: JSON.stringify({ id }),
+  });
+  await parseJsonResponse(res, 'Неуспешно изтриване на проект.');
 }
 
 export async function adminDeleteScene(id: string, adminPassword?: string): Promise<void> {

@@ -36,6 +36,7 @@ import type {
 } from './types/room';
 import type { AuthUser, SystemSettings } from './types/auth';
 import {
+  deleteScene,
   fetchCategories,
   fetchMe,
   fetchModels,
@@ -65,17 +66,27 @@ interface SceneHistorySnapshot {
   objects: SceneObject[];
 }
 
-function normalizeLoadedRoom(rawRoom: any): RoomConfig {
+function normalizeLoadedRoom(rawRoom: any, fallbackWalls?: any[]): RoomConfig {
   const base = createDefaultRoomConfig();
-  if (!rawRoom || typeof rawRoom !== 'object') {
+  const sourceRoom =
+    rawRoom && typeof rawRoom === 'object'
+      ? {
+          ...rawRoom,
+          walls: Array.isArray(rawRoom.walls) ? rawRoom.walls : fallbackWalls,
+        }
+      : Array.isArray(fallbackWalls)
+        ? { walls: fallbackWalls }
+        : null;
+
+  if (!sourceRoom || typeof sourceRoom !== 'object') {
     return base;
   }
 
   // Съвместимост със стари проекти, запазени като правоъгълник (widthM / depthM / heightM)
-  if (!Array.isArray(rawRoom.walls)) {
-    const w = Number(rawRoom.widthM) > 0 ? Number(rawRoom.widthM) : 5.0;
-    const d = Number(rawRoom.depthM) > 0 ? Number(rawRoom.depthM) : 4.0;
-    const h = Number(rawRoom.heightM) > 0 ? Number(rawRoom.heightM) : 2.65;
+  if (!Array.isArray(sourceRoom.walls)) {
+    const w = Number(sourceRoom.widthM) > 0 ? Number(sourceRoom.widthM) : 5.0;
+    const d = Number(sourceRoom.depthM) > 0 ? Number(sourceRoom.depthM) : 4.0;
+    const h = Number(sourceRoom.heightM) > 0 ? Number(sourceRoom.heightM) : 2.65;
 
     const walls: WallSegment[] = [
       {
@@ -83,10 +94,10 @@ function normalizeLoadedRoom(rawRoom: any): RoomConfig {
         start: [-w / 2, -d / 2],
         end: [w / 2, -d / 2],
         thicknessM: 0.15,
-        frontColor: rawRoom.wallColor || '#f1f5f9',
-        backColor: rawRoom.wallColor || '#f1f5f9',
-        frontTextureId: rawRoom.wallTextureId || undefined,
-        backTextureId: rawRoom.wallTextureId || undefined,
+        frontColor: sourceRoom.wallColor || '#f1f5f9',
+        backColor: sourceRoom.wallColor || '#f1f5f9',
+        frontTextureId: sourceRoom.wallTextureId || undefined,
+        backTextureId: sourceRoom.wallTextureId || undefined,
         openings: [],
       },
       {
@@ -94,10 +105,10 @@ function normalizeLoadedRoom(rawRoom: any): RoomConfig {
         start: [w / 2, -d / 2],
         end: [w / 2, d / 2],
         thicknessM: 0.15,
-        frontColor: rawRoom.wallColor || '#f1f5f9',
-        backColor: rawRoom.wallColor || '#f1f5f9',
-        frontTextureId: rawRoom.wallTextureId || undefined,
-        backTextureId: rawRoom.wallTextureId || undefined,
+        frontColor: sourceRoom.wallColor || '#f1f5f9',
+        backColor: sourceRoom.wallColor || '#f1f5f9',
+        frontTextureId: sourceRoom.wallTextureId || undefined,
+        backTextureId: sourceRoom.wallTextureId || undefined,
         openings: [],
       },
       {
@@ -105,10 +116,10 @@ function normalizeLoadedRoom(rawRoom: any): RoomConfig {
         start: [w / 2, d / 2],
         end: [-w / 2, d / 2],
         thicknessM: 0.15,
-        frontColor: rawRoom.wallColor || '#f1f5f9',
-        backColor: rawRoom.wallColor || '#f1f5f9',
-        frontTextureId: rawRoom.wallTextureId || undefined,
-        backTextureId: rawRoom.wallTextureId || undefined,
+        frontColor: sourceRoom.wallColor || '#f1f5f9',
+        backColor: sourceRoom.wallColor || '#f1f5f9',
+        frontTextureId: sourceRoom.wallTextureId || undefined,
+        backTextureId: sourceRoom.wallTextureId || undefined,
         openings: [],
       },
       {
@@ -116,16 +127,16 @@ function normalizeLoadedRoom(rawRoom: any): RoomConfig {
         start: [-w / 2, d / 2],
         end: [-w / 2, -d / 2],
         thicknessM: 0.15,
-        frontColor: rawRoom.wallColor || '#f1f5f9',
-        backColor: rawRoom.wallColor || '#f1f5f9',
-        frontTextureId: rawRoom.wallTextureId || undefined,
-        backTextureId: rawRoom.wallTextureId || undefined,
+        frontColor: sourceRoom.wallColor || '#f1f5f9',
+        backColor: sourceRoom.wallColor || '#f1f5f9',
+        frontTextureId: sourceRoom.wallTextureId || undefined,
+        backTextureId: sourceRoom.wallTextureId || undefined,
         openings: [],
       },
     ];
 
     const floorZones: FloorZone[] =
-      rawRoom.floorTextureId || rawRoom.floorColor
+      sourceRoom.floorTextureId || sourceRoom.floorColor
         ? [
             {
               id: 'zone-migrated-main',
@@ -136,10 +147,10 @@ function normalizeLoadedRoom(rawRoom: any): RoomConfig {
                 [w / 2, d / 2],
                 [-w / 2, d / 2],
               ],
-              color: rawRoom.floorColor || '#b08968',
+              color: sourceRoom.floorColor || '#b08968',
               roughness: 0.55,
               metalness: 0.05,
-              textureId: rawRoom.floorTextureId || undefined,
+              textureId: sourceRoom.floorTextureId || undefined,
             },
           ]
         : [];
@@ -153,17 +164,19 @@ function normalizeLoadedRoom(rawRoom: any): RoomConfig {
   }
 
   return {
-    templateId: rawRoom.templateId ?? null,
-    templateName: rawRoom.templateName ?? null,
+    templateId: sourceRoom.templateId ?? null,
+    templateName: sourceRoom.templateName ?? null,
     ceilingHeightM:
-      Number(rawRoom.ceilingHeightM) > 0 ? Number(rawRoom.ceilingHeightM) : 2.65,
+      Number(sourceRoom.ceilingHeightM) > 0
+        ? Number(sourceRoom.ceilingHeightM)
+        : 2.65,
     defaultThicknessM:
-      Number(rawRoom.defaultThicknessM) > 0
-        ? Number(rawRoom.defaultThicknessM)
+      Number(sourceRoom.defaultThicknessM) > 0
+        ? Number(sourceRoom.defaultThicknessM)
         : 0.15,
-    ceilingColor: rawRoom.ceilingColor || '#f8fafc',
-    showCeiling: Boolean(rawRoom.showCeiling),
-    walls: rawRoom.walls.map((w: any, idx: number) => ({
+    ceilingColor: sourceRoom.ceilingColor || '#f8fafc',
+    showCeiling: Boolean(sourceRoom.showCeiling),
+    walls: sourceRoom.walls.map((w: any, idx: number) => ({
       id: w.id || `wall-${idx}-${Date.now()}`,
       start: Array.isArray(w.start)
         ? [Number(w.start[0]) || 0, Number(w.start[1]) || 0]
@@ -190,9 +203,9 @@ function normalizeLoadedRoom(rawRoom: any): RoomConfig {
       endUvw: w.endUvw,
       openings: Array.isArray(w.openings) ? w.openings : [],
     })),
-    openings: Array.isArray(rawRoom.openings) ? rawRoom.openings : [],
-    floorZones: Array.isArray(rawRoom.floorZones)
-      ? rawRoom.floorZones.map((z: any, idx: number) => ({
+    openings: Array.isArray(sourceRoom.openings) ? sourceRoom.openings : [],
+    floorZones: Array.isArray(sourceRoom.floorZones)
+      ? sourceRoom.floorZones.map((z: any, idx: number) => ({
           id: z.id || `zone-${idx}-${Date.now()}`,
           name: z.name || `Зона ${idx + 1}`,
           points: Array.isArray(z.points) ? z.points : [],
@@ -204,10 +217,10 @@ function normalizeLoadedRoom(rawRoom: any): RoomConfig {
           uvw: z.uvw,
         }))
       : [],
-    savedCameras: Array.isArray(rawRoom.savedCameras)
-      ? rawRoom.savedCameras
+    savedCameras: Array.isArray(sourceRoom.savedCameras)
+      ? sourceRoom.savedCameras
       : [],
-    floorplan: rawRoom.floorplan ?? null,
+    floorplan: sourceRoom.floorplan ?? null,
   };
 }
 
@@ -219,6 +232,7 @@ function normalizeLoadedObjects(rawObjects: any): SceneObject[] {
     modelId: o.modelId || 'unknown-model',
     name: o.name || 'Обект',
     category: o.category || 'other',
+    locked: Boolean(o.locked),
     position: Array.isArray(o.position)
       ? [
           Number(o.position[0]) || 0,
@@ -472,7 +486,7 @@ export function App() {
     refreshCatalogAndScenes();
   }, [refreshMe, refreshCatalogAndScenes]);
 
-  // Клавишни комбинации (Escape, Undo, Redo)
+  // Клавишни комбинации (Escape, Undo, Redo, Delete)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -488,6 +502,57 @@ export function App() {
         e.preventDefault();
         redo();
         return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedObject && !selectedObject.locked) {
+          e.preventDefault();
+          setSceneState(
+            (curr) => ({
+              ...curr,
+              objects: curr.objects.filter(
+                (o) => o.instanceId !== selectedObject.instanceId
+              ),
+            }),
+            true
+          );
+          setSelectedInstanceId(null);
+          return;
+        }
+        if (selectedWallId) {
+          e.preventDefault();
+          setSceneState(
+            (curr) => ({
+              ...curr,
+              room: {
+                ...curr.room,
+                walls: curr.room.walls.filter((w) => w.id !== selectedWallId),
+              },
+            }),
+            true
+          );
+          setSelectedWallId(null);
+          setSelectedSurfaces([]);
+          return;
+        }
+        if (selectedFloorZoneId) {
+          e.preventDefault();
+          setSceneState(
+            (curr) => ({
+              ...curr,
+              room: {
+                ...curr.room,
+                floorZones: (curr.room.floorZones ?? []).filter(
+                  (z) => z.id !== selectedFloorZoneId
+                ),
+              },
+            }),
+            true
+          );
+          setSelectedFloorZoneId(null);
+          setSelectedSurfaces([]);
+          return;
+        }
       }
 
       if (e.key === 'Escape') {
@@ -511,9 +576,16 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [undo, redo]);
+  }, [
+    undo,
+    redo,
+    selectedObject,
+    selectedWallId,
+    selectedFloorZoneId,
+    setSceneState,
+  ]);
 
-  // Облачно запазване и зареждане
+  // Облачно запазване, зареждане и изтриване
   const handleSaveCloud = async () => {
     try {
       const res = await saveScene({
@@ -521,6 +593,7 @@ export function App() {
         title: sceneTitle.trim() || 'Проект без име',
         objects: sceneObjects,
         room,
+        walls: room.walls,
       });
       setCurrentSceneId(res.id);
       setSceneTitle(res.title);
@@ -535,7 +608,7 @@ export function App() {
   const handleLoadCloud = async (id: string) => {
     try {
       const loaded = await loadScene(id);
-      const safeRoom = normalizeLoadedRoom(loaded.room);
+      const safeRoom = normalizeLoadedRoom(loaded.room, loaded.walls);
       const safeObjects = normalizeLoadedObjects(loaded.objects);
 
       resetHistory({
@@ -553,6 +626,78 @@ export function App() {
       showStatus(`☁ Зареден проект: ${loaded.title || id}`);
     } catch (err: any) {
       showStatus(`❌ ${err?.message || 'Неуспешно зареждане на проекта.'}`);
+    }
+  };
+
+  const handleDeleteCloud = async (id: string) => {
+    const target = cloudScenes.find((s) => s.id === id);
+    const label = target?.title || sceneTitle || id;
+    if (!window.confirm(`Сигурни ли сте, че искате да изтриете проект „${label}“?`)) {
+      return;
+    }
+    try {
+      await deleteScene(id);
+      setCloudScenes((prev) => prev.filter((s) => s.id !== id));
+      if (currentSceneId === id) {
+        setCurrentSceneId(undefined);
+      }
+      showStatus(`🗑 Проектът „${label}“ беше изтрит.`);
+    } catch (err: any) {
+      showStatus(`❌ ${err?.message || 'Грешка при изтриване на проекта.'}`);
+    }
+  };
+
+  const handleExportJson = () => {
+    const payload = {
+      version: 2,
+      savedAt: new Date().toISOString(),
+      title: sceneTitle.trim() || 'Интериорен проект',
+      room,
+      walls: room.walls,
+      objects: sceneObjects,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName = (sceneTitle.trim() || 'project')
+      .replace(/[^a-zA-Zа-яА-Я0-9_-]+/g, '_')
+      .slice(0, 50);
+    a.download = `${safeName || 'project'}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showStatus('⬇ Проектът е изтеглен като JSON файл.');
+  };
+
+  const handleImportJson = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const safeRoom = normalizeLoadedRoom(parsed?.room, parsed?.walls);
+      const safeObjects = normalizeLoadedObjects(parsed?.objects);
+      resetHistory({
+        room: safeRoom,
+        objects: safeObjects,
+      });
+      setCurrentSceneId(undefined);
+      setSceneTitle(
+        typeof parsed?.title === 'string' && parsed.title.trim() !== ''
+          ? parsed.title.trim()
+          : file.name.replace(/\.json$/i, '')
+      );
+      setSelectedInstanceId(null);
+      setSelectedWallId(null);
+      setSelectedOpeningId(null);
+      setSelectedStandaloneOpeningId(null);
+      setSelectedFloorZoneId(null);
+      setSelectedSurfaces([]);
+      showStatus(`⬆ Зареден локален файл: ${file.name}`);
+    } catch (err: any) {
+      showStatus(`❌ Невалиден JSON файл: ${err?.message || 'Грешка при четене'}`);
     }
   };
 
@@ -859,6 +1004,7 @@ export function App() {
       position: [0, 0, 0],
       rotation: [0, 0, 0],
       scale: [1, 1, 1],
+      locked: false,
       dimensionsCm: model.dimensionsCm,
       scaleMode: model.scaleMode,
       scaleConstraints: model.scaleConstraints,
@@ -1002,6 +1148,7 @@ export function App() {
       position: [0, 0, 0],
       rotation: [0, 0, 0],
       scale: [1, 1, 1],
+      locked: false,
       parametric: config,
     };
 
@@ -1111,6 +1258,9 @@ export function App() {
         onSceneTitleChange={setSceneTitle}
         onSaveCloud={handleSaveCloud}
         onLoadCloud={handleLoadCloud}
+        onDeleteCloud={handleDeleteCloud}
+        onExportJson={handleExportJson}
+        onImportJson={handleImportJson}
         onUndo={undo}
         onRedo={redo}
         onResetScene={handleResetScene}
@@ -1475,7 +1625,7 @@ export function App() {
               setSceneState((curr) => ({
                 ...curr,
                 objects: curr.objects.map((o) =>
-                  o.instanceId === instanceId
+                  o.instanceId === instanceId && !o.locked
                     ? { ...o, position, rotation, scale }
                     : o
                 ),
@@ -1861,14 +2011,14 @@ export function App() {
             setSceneState((curr) => ({
               ...curr,
               objects: curr.objects.map((o) =>
-                o.instanceId === instanceId
+                o.instanceId === instanceId && !o.locked
                   ? { ...o, position, rotation, scale }
                   : o
               ),
             }));
           }}
           onRotateYBy={(deg) => {
-            if (!selectedObject) return;
+            if (!selectedObject || selectedObject.locked) return;
             const deltaRad = (deg * Math.PI) / 180;
             const nextRot: [number, number, number] = [
               selectedObject.rotation[0],
@@ -1888,7 +2038,7 @@ export function App() {
             );
           }}
           onToggleMirrorSelected={() => {
-            if (!selectedObject) return;
+            if (!selectedObject || selectedObject.locked) return;
             setSceneState(
               (curr) => ({
                 ...curr,
@@ -1901,11 +2051,26 @@ export function App() {
               true
             );
           }}
+          onToggleLockSelected={() => {
+            if (!selectedObject) return;
+            setSceneState(
+              (curr) => ({
+                ...curr,
+                objects: curr.objects.map((o) =>
+                  o.instanceId === selectedObject.instanceId
+                    ? { ...o, locked: !o.locked }
+                    : o
+                ),
+              }),
+              true
+            );
+          }}
           onDuplicateSelected={() => {
             if (!selectedObject) return;
             const copy: SceneObject = {
               ...selectedObject,
               instanceId: `inst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              locked: false,
               position: [
                 selectedObject.position[0] + 0.4,
                 selectedObject.position[1],

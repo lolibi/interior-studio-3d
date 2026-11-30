@@ -164,6 +164,7 @@ export interface PlacedObject {
   rotation: [number, number, number];
   scale: [number, number, number];
   mirrored?: boolean;
+  locked?: boolean;
   dimensionsCm?: DimensionsCm;
   scaleMode?: ScaleMode;
   scaleConstraints?: ScaleConstraints;
@@ -193,6 +194,7 @@ export interface SavedScene {
   title?: string;
   objects: PlacedObject[];
   room: any;
+  walls?: any[];
 }
 
 export const WALL_SNAP_CATEGORIES: string[] = [

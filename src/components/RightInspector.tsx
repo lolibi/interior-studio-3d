@@ -113,6 +113,7 @@ interface RightInspectorProps {
   ) => void;
   onRotateYBy: (degrees: number) => void;
   onToggleMirrorSelected: () => void;
+  onToggleLockSelected?: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
 
@@ -217,6 +218,7 @@ export function RightInspector({
   onTransformChange,
   onRotateYBy,
   onToggleMirrorSelected,
+  onToggleLockSelected,
   onDuplicateSelected,
   onDeleteSelected,
   onUpdateObjectMaterial,
@@ -266,8 +268,10 @@ export function RightInspector({
   const surfaceTextures = textures.filter((t) => t.category !== 'furniture');
   const allActiveTextures = textures;
 
+  const isSelectedObjectLocked = Boolean(selectedObject?.locked);
+
   const updatePositionAxis = (axisIndex: 0 | 1 | 2, rawValue: string) => {
-    if (!selectedObject) return;
+    if (!selectedObject || selectedObject.locked) return;
     const meters = parseDimToMeters(rawValue, unit);
     if (meters === null) return;
     const nextPos: [number, number, number] = [...selectedObject.position];
@@ -281,7 +285,7 @@ export function RightInspector({
   };
 
   const updateRotationAxis = (axisIndex: 0 | 1 | 2, rawDeg: string) => {
-    if (!selectedObject) return;
+    if (!selectedObject || selectedObject.locked) return;
     const deg = parseFloat(rawDeg);
     if (Number.isNaN(deg)) return;
     const nextRot: [number, number, number] = [...selectedObject.rotation];
@@ -299,7 +303,7 @@ export function RightInspector({
     baseCm: number,
     rawCm: string
   ) => {
-    if (!selectedObject || baseCm <= 0) return;
+    if (!selectedObject || selectedObject.locked || baseCm <= 0) return;
     const targetCm = parseFloat(rawCm);
     if (Number.isNaN(targetCm) || targetCm <= 1) return;
     const nextScale: [number, number, number] = [...selectedObject.scale];
@@ -1383,7 +1387,7 @@ export function RightInspector({
           <div
             style={{
               backgroundColor: '#0f172a',
-              border: '1px solid #38bdf8',
+              border: `1px solid ${isSelectedObjectLocked ? '#f59e0b' : '#38bdf8'}`,
               borderRadius: '6px',
               padding: '10px',
               display: 'flex',
@@ -1402,7 +1406,7 @@ export function RightInspector({
               <span
                 className="section-label"
                 style={{
-                  color: '#38bdf8',
+                  color: isSelectedObjectLocked ? '#fbbf24' : '#38bdf8',
                   marginBottom: 0,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -1411,7 +1415,22 @@ export function RightInspector({
               >
                 {selectedObject.name || selectedModel?.name || 'Обект'}
               </span>
-              <div style={{ display: 'flex', gap: '4px' }}>
+              <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
+                {onToggleLockSelected && (
+                  <button
+                    type="button"
+                    className={`btn ${isSelectedObjectLocked ? 'btn-active' : ''}`}
+                    style={{ padding: '2px 6px', fontSize: '10px' }}
+                    title={
+                      isSelectedObjectLocked
+                        ? 'Отключи обекта'
+                        : 'Заключи позиция и размери'
+                    }
+                    onClick={onToggleLockSelected}
+                  >
+                    {isSelectedObjectLocked ? '🔒' : '🔓'}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn"
@@ -1436,6 +1455,7 @@ export function RightInspector({
                 type="button"
                 className="btn btn-active"
                 style={{ width: '100%', fontSize: '11px' }}
+                disabled={isSelectedObjectLocked}
                 onClick={() => onEditParametricObject(selectedObject)}
               >
                 ✎ Редактирай модулите / размерите
@@ -1452,6 +1472,7 @@ export function RightInspector({
                       type="number"
                       step={unit === 'cm' ? 1 : 0.01}
                       className="input-control"
+                      disabled={isSelectedObjectLocked}
                       value={formatDimValue(
                         selectedObject.position[idx as 0 | 1 | 2],
                         unit
@@ -1475,6 +1496,7 @@ export function RightInspector({
                       type="number"
                       step={5}
                       className="input-control"
+                      disabled={isSelectedObjectLocked}
                       value={Math.round(
                         (selectedObject.rotation[idx as 0 | 1 | 2] * 180) /
                           Math.PI
@@ -1491,6 +1513,7 @@ export function RightInspector({
                   type="button"
                   className="btn"
                   style={{ flex: 1, fontSize: '10px' }}
+                  disabled={isSelectedObjectLocked}
                   onClick={() => onRotateYBy(-90)}
                 >
                   -90°
@@ -1499,6 +1522,7 @@ export function RightInspector({
                   type="button"
                   className="btn"
                   style={{ flex: 1, fontSize: '10px' }}
+                  disabled={isSelectedObjectLocked}
                   onClick={() => onRotateYBy(90)}
                 >
                   +90°
@@ -1507,6 +1531,7 @@ export function RightInspector({
                   type="button"
                   className={`btn ${selectedObject.mirrored ? 'btn-active' : ''}`}
                   style={{ flex: 1, fontSize: '10px' }}
+                  disabled={isSelectedObjectLocked}
                   onClick={onToggleMirrorSelected}
                 >
                   Огледало
@@ -1523,6 +1548,7 @@ export function RightInspector({
                     <input
                       type="number"
                       className="input-control"
+                      disabled={isSelectedObjectLocked}
                       value={Math.round(
                         selectedModel.dimensionsCm.width *
                           selectedObject.scale[0]
@@ -1541,6 +1567,7 @@ export function RightInspector({
                     <input
                       type="number"
                       className="input-control"
+                      disabled={isSelectedObjectLocked}
                       value={Math.round(
                         selectedModel.dimensionsCm.height *
                           selectedObject.scale[1]
@@ -1559,6 +1586,7 @@ export function RightInspector({
                     <input
                       type="number"
                       className="input-control"
+                      disabled={isSelectedObjectLocked}
                       value={Math.round(
                         selectedModel.dimensionsCm.depth *
                           selectedObject.scale[2]
@@ -1839,7 +1867,7 @@ export function RightInspector({
                       style={{ textAlign: 'left', fontSize: '11px', padding: '4px 6px' }}
                       onClick={() => onSelectInstance(obj.instanceId)}
                     >
-                      🪑 {obj.name || 'Обект'}
+                      🪑 {obj.name || 'Обект'} {obj.locked ? '🔒' : ''}
                     </button>
                   ))}
                 </div>

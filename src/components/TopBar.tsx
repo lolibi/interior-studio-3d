@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import type { EditorTool, PlacementMode } from '../types/editor';
 import type { ViewportOverlaySettings } from '../types/room';
 import type { AuthUser, SystemSettings } from '../types/auth';
@@ -40,6 +40,9 @@ export interface TopBarProps {
   onSceneTitleChange: (title: string) => void;
   onSaveCloud: () => void;
   onLoadCloud: (id: string) => void;
+  onDeleteCloud?: (id: string) => void;
+  onExportJson?: () => void;
+  onImportJson?: (file: File) => void;
   onUndo: () => void;
   onRedo: () => void;
   onResetScene: () => void;
@@ -79,11 +82,15 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSceneTitleChange,
   onSaveCloud,
   onLoadCloud,
+  onDeleteCloud,
+  onExportJson,
+  onImportJson,
   onUndo,
   onRedo,
   onResetScene,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const showAdminBtn = canAccessAdminPanel(currentUser);
 
   return (
@@ -261,13 +268,61 @@ export const TopBar: React.FC<TopBarProps> = ({
           </select>
         )}
 
+        {currentSceneId && onDeleteCloud && (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onDeleteCloud(currentSceneId)}
+            title="Изтрий текущия облачен проект"
+          >
+            🗑 Изтрий проект
+          </button>
+        )}
+
+        {onExportJson && (
+          <button
+            type="button"
+            className="btn"
+            onClick={onExportJson}
+            title="Изтегли проекта като JSON файл"
+          >
+            ⬇ JSON
+          </button>
+        )}
+
+        {onImportJson && (
+          <>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => importInputRef.current?.click()}
+              title="Зареди проект от JSON файл"
+            >
+              ⬆ JSON
+            </button>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".json,application/json"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  onImportJson(file);
+                  e.target.value = '';
+                }
+              }}
+            />
+          </>
+        )}
+
         <button
           type="button"
           className="btn"
           onClick={onResetScene}
           title="Нова празна сцена"
         >
-          🗑 Нова
+          🆕 Нова
         </button>
 
         {showAdminBtn && (
