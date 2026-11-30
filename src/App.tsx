@@ -47,6 +47,7 @@ import {
   uploadFloorplanFile,
 } from './utils/apiClient';
 import type { CloudSceneListItem } from './utils/apiClient';
+import { isPlanAllowed } from './utils/permissions';
 import { useHistoryState } from './hooks/useHistoryState';
 import { TopBar } from './components/TopBar';
 import { CatalogDrawer } from './components/CatalogDrawer';
@@ -305,6 +306,18 @@ export function App() {
 
   const unit: DisplayUnit = overlaySettings.dimensionUnit;
 
+  // Права според текущия план
+  const canUsePremiumCatalog = isPlanAllowed(
+    currentUser,
+    systemSettings?.planConfigs,
+    'allowPremiumCatalog'
+  );
+  const canUseParametric = isPlanAllowed(
+    currentUser,
+    systemSettings?.planConfigs,
+    'allowParametricGenerators'
+  );
+
   // Модали
   const [parametricModalOpen, setParametricModalOpen] =
     useState<boolean>(false);
@@ -450,10 +463,17 @@ export function App() {
     }
 
     try {
-      const scenes = await listScenes();
-      setCloudScenes(scenes);
+      const meRes = await fetchMe();
+      setCurrentUser(meRes.user);
+      setSystemSettings(meRes.settings);
+      if (meRes.user) {
+        const scenes = await listScenes();
+        setCloudScenes(scenes);
+      } else {
+        setCloudScenes([]);
+      }
     } catch {
-      // ignore if unauthenticated
+      setCloudScenes([]);
     }
   }, []);
 
@@ -462,6 +482,9 @@ export function App() {
       const res = await fetchMe();
       setCurrentUser(res.user);
       setSystemSettings(res.settings);
+      if (!res.user) {
+        setCloudScenes([]);
+      }
     } catch {
       // ignore
     }
@@ -480,12 +503,14 @@ export function App() {
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
+        if (!currentUser) return;
         if (e.shiftKey) redo();
         else undo();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
+        if (!currentUser) return;
         redo();
         return;
       }
@@ -511,10 +536,14 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [undo, redo]);
+  }, [currentUser, undo, redo]);
 
   // Облачно запазване и зареждане
   const handleSaveCloud = async () => {
+    if (!currentUser) {
+      setAuthModalOpen(true);
+      return;
+    }
     try {
       const res = await saveScene({
         id: currentSceneId,
@@ -533,6 +562,10 @@ export function App() {
   };
 
   const handleLoadCloud = async (id: string) => {
+    if (!currentUser) {
+      setAuthModalOpen(true);
+      return;
+    }
     try {
       const loaded = await loadScene(id);
       const safeRoom = normalizeLoadedRoom(loaded.room);
@@ -574,6 +607,10 @@ export function App() {
 
   // Чертаене на стени по пода
   const handleFloorDrawClick = (pt: [number, number]) => {
+    if (!currentUser) {
+      setAuthModalOpen(true);
+      return;
+    }
     setDraftPoints((prev) => {
       if (prev.length === 0) {
         return [pt];
@@ -620,6 +657,10 @@ export function App() {
 
   // Чертаене на подова зона
   const handleFloorZoneDrawClick = (pt: [number, number]) => {
+    if (!currentUser) {
+      setAuthModalOpen(true);
+      return;
+    }
     setZoneDraftPoints((prev) => {
       if (
         prev.length >= 3 &&
@@ -849,14 +890,29 @@ export function App() {
     );
   };
 
-  // Добавяне на модел от каталога
-  const handleSelectCatalogModel = (model: CatalogModel) => {
+  // Добавяне на модел от каталога (при клик или при Drag & Drop върху 3D пода)
+  const handleSelectCatalogModel = (
+    model: CatalogModel,
+    dropPosition: [number, number, number] = [0, 0, 0]
+  ) => {
+    if (!currentUser) {
+      setAuthModalOpen(true);
+      showStatus('Влезте в профила си, за да добавяте мебели в проекта.');
+      return;
+    }
+    if (model.isPremium && !canUsePremiumCatalog) {
+      showStatus(
+        `🔒 „${model.name}“ изисква PRO абонамент. Свържете се с администратор.`
+      );
+      return;
+    }
+
     const newObj: SceneObject = {
       instanceId: `inst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       modelId: model.id,
       name: model.name,
       category: model.category,
-      position: [0, 0, 0],
+      position: dropPosition,
       rotation: [0, 0, 0],
       scale: [1, 1, 1],
       dimensionsCm: model.dimensionsCm,
@@ -885,6 +941,15 @@ export function App() {
     targetMode: 'selected' | 'floor' | 'walls',
     texture: CatalogTexture
   ) => {
+    if (!currentUser) {
+      setAuthModalOpen(true);
+      return;
+    }
+    if (texture.isPremium && !canUsePremiumCatalog) {
+      showStatus(`🔒 Текстурата „${texture.name}“ изисква PRO абонамент.`);
+      return;
+    }
+
     if (targetMode === 'selected') {
       if (selectedSurfaces.length > 0) {
         handleApplySurfaceBatch({ textureId: texture.id, color: '#ffffff' });
@@ -976,6 +1041,11 @@ export function App() {
     name: string,
     config: ParametricFurnitureConfig
   ) => {
+    if (!currentUser || !canUseParametric) {
+      showStatus('🔒 Параметричният генератор изисква PRO абонамент.');
+      return;
+    }
+
     if (editingParametricObj) {
       setSceneState(
         (curr) => ({
@@ -1065,6 +1135,10 @@ export function App() {
         onToggleCatalog={() => setCatalogOpen((c) => !c)}
         onToggleViewMode={(mode) => setViewMode(mode)}
         onToggleDrawWalls={() => {
+          if (!currentUser) {
+            setAuthModalOpen(true);
+            return;
+          }
           setIsDrawingWalls((prev) => {
             const next = !prev;
             if (next) {
@@ -1080,6 +1154,10 @@ export function App() {
           });
         }}
         onToggleDrawFloorZone={() => {
+          if (!currentUser) {
+            setAuthModalOpen(true);
+            return;
+          }
           setIsDrawingFloorZone((prev) => {
             const next = !prev;
             if (next) {
@@ -1096,8 +1174,20 @@ export function App() {
             return next;
           });
         }}
-        onToggleRoomPanel={() => setRoomPanelOpen((p) => !p)}
-        onOpenBomModal={() => setBomModalOpen(true)}
+        onToggleRoomPanel={() => {
+          if (!currentUser) {
+            setAuthModalOpen(true);
+            return;
+          }
+          setRoomPanelOpen((p) => !p);
+        }}
+        onOpenBomModal={() => {
+          if (!currentUser) {
+            setAuthModalOpen(true);
+            return;
+          }
+          setBomModalOpen(true);
+        }}
         onOpenAdminPage={() => {
           window.history.pushState({}, '', '/admin');
           setIsAdminRoute(true);
@@ -1106,6 +1196,8 @@ export function App() {
         onLogout={async () => {
           await logoutUser();
           setCurrentUser(null);
+          setCloudScenes([]);
+          setCurrentSceneId(undefined);
           showStatus('Излязохте от профила си.');
         }}
         onSceneTitleChange={setSceneTitle}
@@ -1117,7 +1209,7 @@ export function App() {
       />
 
       {/* ПАНЕЛ ЗА ШАБЛОНИ НА СТАЯ, ТАВАН И 2D ПОДЛОЖКА */}
-      {roomPanelOpen && (
+      {currentUser && roomPanelOpen && (
         <div
           style={{
             backgroundColor: '#0f172a',
@@ -1310,11 +1402,23 @@ export function App() {
             currentUser={currentUser}
             systemSettings={systemSettings}
             onRefreshCatalog={refreshCatalogAndScenes}
+            onRequireAuth={(msg) => {
+              if (msg) showStatus(`🔒 ${msg}`);
+              if (!currentUser) setAuthModalOpen(true);
+            }}
             onOpenParametricBuilder={() => {
+              if (!currentUser) {
+                setAuthModalOpen(true);
+                return;
+              }
+              if (!canUseParametric) {
+                showStatus('🔒 Генераторът за гардероби и кухни изисква PRO план.');
+                return;
+              }
               setEditingParametricObj(null);
               setParametricModalOpen(true);
             }}
-            onSelectModel={handleSelectCatalogModel}
+            onSelectModel={(model) => handleSelectCatalogModel(model, [0, 0, 0])}
             onApplyTextureToSelected={(tex) =>
               handleApplyTextureFromCatalog('selected', tex)
             }
@@ -1332,6 +1436,7 @@ export function App() {
             room={room}
             viewMode={viewMode}
             overlaySettings={overlaySettings}
+            isGuest={!currentUser}
             models={models}
             textures={textures}
             sceneObjects={sceneObjects}
@@ -1357,6 +1462,12 @@ export function App() {
             onFloorDrawClick={handleFloorDrawClick}
             onFloorZoneDrawClick={handleFloorZoneDrawClick}
             onCalibFloorClick={handleCalibFloorClick}
+            onDropCatalogModel={(modelId, position) => {
+              const foundModel = models.find((m) => m.id === modelId);
+              if (foundModel) {
+                handleSelectCatalogModel(foundModel, position);
+              }
+            }}
             onSelectObject={(id) => {
               setSelectedInstanceId(id);
               if (id) {
@@ -1404,6 +1515,11 @@ export function App() {
             onSelectSurface={handleSelectSurface}
             onClearSurfaceSelection={() => setSelectedSurfaces([])}
             onDropTextureOnSurface={(target, textureId) => {
+              const tex = textures.find((t) => t.id === textureId);
+              if (tex?.isPremium && !canUsePremiumCatalog) {
+                showStatus(`🔒 Текстурата „${tex.name}“ изисква PRO абонамент.`);
+                return;
+              }
               handleSelectSurface(target, false);
               setTimeout(() => {
                 handleApplySurfaceBatch({ textureId, color: '#ffffff' });

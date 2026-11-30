@@ -99,8 +99,100 @@ interface ResolvedSurfaceMaterial {
   roughnessMap: THREE.Texture | null;
 }
 
+interface SnapResult {
+  point: [number, number];
+  snapKind: 'endpoint' | 'wall' | 'grid';
+}
+
 function snapCoord(val: number, step = 0.05): number {
   return Math.round(val / step) * step;
+}
+
+function projectPointOnSegment(
+  px: number,
+  pz: number,
+  a: [number, number],
+  b: [number, number]
+): { pt: [number, number]; dist: number; t: number } {
+  const vx = b[0] - a[0];
+  const vz = b[1] - a[1];
+  const lenSq = vx * vx + vz * vz;
+  if (lenSq < 1e-6) {
+    return { pt: [a[0], a[1]], dist: Math.hypot(px - a[0], pz - a[1]), t: 0 };
+  }
+  const t = Math.max(0, Math.min(1, ((px - a[0]) * vx + (pz - a[1]) * vz) / lenSq));
+  const projX = a[0] + t * vx;
+  const projZ = a[1] + t * vz;
+  return {
+    pt: [Number(projX.toFixed(3)), Number(projZ.toFixed(3))],
+    dist: Math.hypot(px - projX, pz - projZ),
+    t,
+  };
+}
+
+function snapPointDetailed(
+  rawX: number,
+  rawZ: number,
+  walls: WallSegment[],
+  extraPoints: [number, number][] = [],
+  ignoreWallId?: string,
+  ignoreEndKey?: 'start' | 'end'
+): SnapResult {
+  // 1. Приоритет: съществуващи краища на стени или начални точки от текущата верига
+  let bestEndpointDist = 0.22;
+  let bestEndpoint: [number, number] | null = null;
+
+  for (const pt of extraPoints) {
+    const d = Math.hypot(rawX - pt[0], rawZ - pt[1]);
+    if (d < bestEndpointDist) {
+      bestEndpointDist = d;
+      bestEndpoint = [Number(pt[0].toFixed(3)), Number(pt[1].toFixed(3))];
+    }
+  }
+
+  for (const w of walls) {
+    const endpoints: Array<{ key: 'start' | 'end'; pt: [number, number] }> = [
+      { key: 'start', pt: w.start },
+      { key: 'end', pt: w.end },
+    ];
+    for (const ep of endpoints) {
+      if (w.id === ignoreWallId && ep.key === ignoreEndKey) continue;
+      const d = Math.hypot(rawX - ep.pt[0], rawZ - ep.pt[1]);
+      if (d < bestEndpointDist) {
+        bestEndpointDist = d;
+        bestEndpoint = [Number(ep.pt[0].toFixed(3)), Number(ep.pt[1].toFixed(3))];
+      }
+    }
+  }
+
+  if (bestEndpoint) {
+    return { point: bestEndpoint, snapKind: 'endpoint' };
+  }
+
+  // 2. Втори приоритет: прилепване по тялото на съществуваща стена (за Т-образни връзки)
+  let bestWallDist = 0.16;
+  let bestWallPt: [number, number] | null = null;
+  for (const w of walls) {
+    if (w.id === ignoreWallId) continue;
+    const proj = projectPointOnSegment(rawX, rawZ, w.start, w.end);
+    if (proj.dist < bestWallDist) {
+      bestWallDist = proj.dist;
+      bestWallPt = proj.pt;
+    }
+  }
+
+  if (bestWallPt) {
+    return { point: bestWallPt, snapKind: 'wall' };
+  }
+
+  // 3. Стандартен грид през 5 см
+  return {
+    point: [
+      Number(snapCoord(rawX, 0.05).toFixed(3)),
+      Number(snapCoord(rawZ, 0.05).toFixed(3)),
+    ],
+    snapKind: 'grid',
+  };
 }
 
 function snapPointToRoom(
@@ -110,27 +202,86 @@ function snapPointToRoom(
   ignoreWallId?: string,
   ignoreEndKey?: 'start' | 'end'
 ): [number, number] {
-  let x = snapCoord(rawX, 0.05);
-  let z = snapCoord(rawZ, 0.05);
+  return snapPointDetailed(rawX, rawZ, walls, [], ignoreWallId, ignoreEndKey).point;
+}
 
-  let bestDist = 0.14;
+/**
+ * Прилепване през 15 градуса спрямо предходната точка при чертаене на стени,
+ * като запазва възможността за директно затваряне в съществуващ ъгъл или стена.
+ */
+function computeWallDrawCursorPoint(
+  rawX: number,
+  rawZ: number,
+  anchorPt: [number, number] | null,
+  walls: WallSegment[],
+  draftPoints: [number, number][],
+  freeAngle = false
+): SnapResult {
+  // Първо проверяваме дали курсорът е директно върху съществуващ ъгъл/край на стена
+  const directSnap = snapPointDetailed(rawX, rawZ, walls, draftPoints);
+  if (directSnap.snapKind === 'endpoint') {
+    return directSnap;
+  }
+
+  if (!anchorPt || freeAngle) {
+    return directSnap;
+  }
+
+  const dx = rawX - anchorPt[0];
+  const dz = rawZ - anchorPt[1];
+  const rawLen = Math.hypot(dx, dz);
+  if (rawLen < 0.03) {
+    return { point: anchorPt, snapKind: 'grid' };
+  }
+
+  // Заключване на ъгъла през 15 градуса
+  const rawDeg = (Math.atan2(dz, dx) * 180) / Math.PI;
+  const snappedDeg = Math.round(rawDeg / 15) * 15;
+  const rad = (snappedDeg * Math.PI) / 180;
+  const dirX = Math.cos(rad);
+  const dirZ = Math.sin(rad);
+
+  // Закръгляне на дължината през 5 см (0.05 м)
+  const snappedLen = Math.max(0.05, Math.round(rawLen / 0.05) * 0.05);
+  let candX = Number((anchorPt[0] + dirX * snappedLen).toFixed(3));
+  let candZ = Number((anchorPt[1] + dirZ * snappedLen).toFixed(3));
+
+  // Проверяваме дали по този 15°-ов лъч попадаме точно на нивото (X или Z) на съществуващ ъгъл
+  // или близо до съществуващ край на стена, за да се затварят стаите перфектно
+  const allTargets: [number, number][] = [...draftPoints];
   for (const w of walls) {
-    const endpoints: Array<{ key: 'start' | 'end'; pt: [number, number] }> = [
-      { key: 'start', pt: w.start },
-      { key: 'end', pt: w.end },
-    ];
-    for (const ep of endpoints) {
-      if (w.id === ignoreWallId && ep.key === ignoreEndKey) continue;
-      const d = Math.hypot(rawX - ep.pt[0], rawZ - ep.pt[1]);
-      if (d < bestDist) {
-        bestDist = d;
-        x = ep.pt[0];
-        z = ep.pt[1];
-      }
+    allTargets.push(w.start, w.end);
+  }
+
+  for (const target of allTargets) {
+    if (Math.hypot(target[0] - anchorPt[0], target[1] - anchorPt[1]) < 0.05) {
+      continue;
+    }
+    if (Math.hypot(candX - target[0], candZ - target[1]) < 0.16) {
+      return {
+        point: [Number(target[0].toFixed(3)), Number(target[1].toFixed(3))],
+        snapKind: 'endpoint',
+      };
+    }
+    // Ако лъчът е хоризонтален (0° / 180°), подравняваме X към съществуващ ъгъл
+    if (Math.abs(dirZ) < 1e-4 && Math.abs(candX - target[0]) < 0.12) {
+      candX = Number(target[0].toFixed(3));
+    }
+    // Ако лъчът е вертикален (90° / -90°), подравняваме Z към съществуващ ъгъл
+    if (Math.abs(dirX) < 1e-4 && Math.abs(candZ - target[1]) < 0.12) {
+      candZ = Number(target[1].toFixed(3));
     }
   }
 
-  return [Number(x.toFixed(3)), Number(z.toFixed(3))];
+  // Проверяваме дали лъчът пресича съществуваща стена близо до курсора (Т-връзка под точен 15° ъгъл)
+  for (const w of walls) {
+    const proj = projectPointOnSegment(candX, candZ, w.start, w.end);
+    if (proj.dist < 0.12) {
+      return { point: proj.pt, snapKind: 'wall' };
+    }
+  }
+
+  return { point: [candX, candZ], snapKind: 'grid' };
 }
 
 function applyOrthogonalSnap(
@@ -507,6 +658,7 @@ interface WallSegmentItemProps {
   ceilingHeightM: number;
   textures: CatalogTexture[];
   isTopView: boolean;
+  isInteractiveFloorMode: boolean;
   showVertexHandles: boolean;
   isWallSelected: boolean;
   selectedOpeningId: string | null;
@@ -531,6 +683,7 @@ function WallSegmentItem({
   ceilingHeightM,
   textures,
   isTopView,
+  isInteractiveFloorMode,
   showVertexHandles,
   isWallSelected,
   selectedOpeningId,
@@ -641,6 +794,7 @@ function WallSegmentItem({
     );
 
   const handleFaceClick = (side: WallSide, e: ThreeEvent<MouseEvent>) => {
+    if (isInteractiveFloorMode) return;
     e.stopPropagation();
     if (e.delta > 4) return;
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
@@ -652,6 +806,7 @@ function WallSegmentItem({
   };
 
   const handleFacePointerUp = (side: WallSide, e: ThreeEvent<PointerEvent>) => {
+    if (isInteractiveFloorMode) return;
     if (!draggedTextureId || !onDropTextureOnSurface) return;
     e.stopPropagation();
     onDropTextureOnSurface(
@@ -759,68 +914,73 @@ function WallSegmentItem({
           </mesh>
         ))}
 
-        {/* Front (+Z) */}
-        <mesh
-          position={[0, wallHeight / 2, thickness / 2 + 0.004]}
-          onClick={(e) => handleFaceClick('front', e)}
-          onPointerOver={(e) => {
-            e.stopPropagation();
-            setHoveredSide('front');
-          }}
-          onPointerOut={() => setHoveredSide(null)}
-          onPointerUp={(e) => handleFacePointerUp('front', e)}
-        >
-          <planeGeometry args={[renderedLength, wallHeight]} />
-          <meshBasicMaterial transparent opacity={0} depthWrite={false} />
-        </mesh>
+        {/* По време на чертаене крием невидимите плоскости за селекция на стени, за да може мишката свободно да прихваща ъглите и пода */}
+        {!isInteractiveFloorMode && (
+          <>
+            {/* Front (+Z) */}
+            <mesh
+              position={[0, wallHeight / 2, thickness / 2 + 0.004]}
+              onClick={(e) => handleFaceClick('front', e)}
+              onPointerOver={(e) => {
+                e.stopPropagation();
+                setHoveredSide('front');
+              }}
+              onPointerOut={() => setHoveredSide(null)}
+              onPointerUp={(e) => handleFacePointerUp('front', e)}
+            >
+              <planeGeometry args={[renderedLength, wallHeight]} />
+              <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+            </mesh>
 
-        {/* Back (-Z) */}
-        <mesh
-          position={[0, wallHeight / 2, -thickness / 2 - 0.004]}
-          rotation={[0, Math.PI, 0]}
-          onClick={(e) => handleFaceClick('back', e)}
-          onPointerOver={(e) => {
-            e.stopPropagation();
-            setHoveredSide('back');
-          }}
-          onPointerOut={() => setHoveredSide(null)}
-          onPointerUp={(e) => handleFacePointerUp('back', e)}
-        >
-          <planeGeometry args={[renderedLength, wallHeight]} />
-          <meshBasicMaterial transparent opacity={0} depthWrite={false} />
-        </mesh>
+            {/* Back (-Z) */}
+            <mesh
+              position={[0, wallHeight / 2, -thickness / 2 - 0.004]}
+              rotation={[0, Math.PI, 0]}
+              onClick={(e) => handleFaceClick('back', e)}
+              onPointerOver={(e) => {
+                e.stopPropagation();
+                setHoveredSide('back');
+              }}
+              onPointerOut={() => setHoveredSide(null)}
+              onPointerUp={(e) => handleFacePointerUp('back', e)}
+            >
+              <planeGeometry args={[renderedLength, wallHeight]} />
+              <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+            </mesh>
 
-        {/* End (+X) */}
-        <mesh
-          position={[renderedLength / 2 + 0.004, wallHeight / 2, 0]}
-          rotation={[0, Math.PI / 2, 0]}
-          onClick={(e) => handleFaceClick('end', e)}
-          onPointerOver={(e) => {
-            e.stopPropagation();
-            setHoveredSide('end');
-          }}
-          onPointerOut={() => setHoveredSide(null)}
-          onPointerUp={(e) => handleFacePointerUp('end', e)}
-        >
-          <planeGeometry args={[thickness, wallHeight]} />
-          <meshBasicMaterial transparent opacity={0} depthWrite={false} />
-        </mesh>
+            {/* End (+X) */}
+            <mesh
+              position={[renderedLength / 2 + 0.004, wallHeight / 2, 0]}
+              rotation={[0, Math.PI / 2, 0]}
+              onClick={(e) => handleFaceClick('end', e)}
+              onPointerOver={(e) => {
+                e.stopPropagation();
+                setHoveredSide('end');
+              }}
+              onPointerOut={() => setHoveredSide(null)}
+              onPointerUp={(e) => handleFacePointerUp('end', e)}
+            >
+              <planeGeometry args={[thickness, wallHeight]} />
+              <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+            </mesh>
 
-        {/* Start (-X) */}
-        <mesh
-          position={[-renderedLength / 2 - 0.004, wallHeight / 2, 0]}
-          rotation={[0, -Math.PI / 2, 0]}
-          onClick={(e) => handleFaceClick('start', e)}
-          onPointerOver={(e) => {
-            e.stopPropagation();
-            setHoveredSide('start');
-          }}
-          onPointerOut={() => setHoveredSide(null)}
-          onPointerUp={(e) => handleFacePointerUp('start', e)}
-        >
-          <planeGeometry args={[thickness, wallHeight]} />
-          <meshBasicMaterial transparent opacity={0} depthWrite={false} />
-        </mesh>
+            {/* Start (-X) */}
+            <mesh
+              position={[-renderedLength / 2 - 0.004, wallHeight / 2, 0]}
+              rotation={[0, -Math.PI / 2, 0]}
+              onClick={(e) => handleFaceClick('start', e)}
+              onPointerOver={(e) => {
+                e.stopPropagation();
+                setHoveredSide('start');
+              }}
+              onPointerOut={() => setHoveredSide(null)}
+              onPointerUp={(e) => handleFacePointerUp('start', e)}
+            >
+              <planeGeometry args={[thickness, wallHeight]} />
+              <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+            </mesh>
+          </>
+        )}
 
         {!isTopView &&
           (wall.openings ?? []).map((op) => (
@@ -829,13 +989,16 @@ function WallSegmentItem({
               opening={op}
               totalWallLength={renderedLength}
               wallThickness={thickness}
-              isSelected={selectedOpeningId === op.id}
-              onSelect={() => onSelectOpening(wall.id, op.id)}
+              isSelected={!isInteractiveFloorMode && selectedOpeningId === op.id}
+              onSelect={() => {
+                if (!isInteractiveFloorMode) onSelectOpening(wall.id, op.id);
+              }}
             />
           ))}
       </group>
 
-      {showVertexHandles &&
+      {!isInteractiveFloorMode &&
+        showVertexHandles &&
         (isWallSelected ||
           isTopView ||
           isStartVertexSelected ||
@@ -909,6 +1072,7 @@ interface FloorZoneItemProps {
   textures: CatalogTexture[];
   ceilingHeightM: number;
   isTopView: boolean;
+  isInteractiveFloorMode: boolean;
   isSelected: boolean;
   isSurfaceSelected: boolean;
   draggedTextureId: string | null;
@@ -924,6 +1088,7 @@ function FloorZoneItem({
   textures,
   ceilingHeightM,
   isTopView,
+  isInteractiveFloorMode,
   isSelected,
   isSurfaceSelected,
   draggedTextureId,
@@ -1009,14 +1174,14 @@ function FloorZoneItem({
   const emissive =
     draggedTextureId && hovered
       ? '#10b981'
-      : isSurfaceSelected || isSelected
+      : !isInteractiveFloorMode && (isSurfaceSelected || isSelected)
         ? '#0284c7'
         : '#000000';
 
   const emissiveIntensity =
     draggedTextureId && hovered
       ? 0.4
-      : isSurfaceSelected || isSelected
+      : !isInteractiveFloorMode && (isSurfaceSelected || isSelected)
         ? 0.2
         : 0;
 
@@ -1029,6 +1194,7 @@ function FloorZoneItem({
         position={[0, 0.004, 0]}
         receiveShadow
         onClick={(e) => {
+          if (isInteractiveFloorMode) return;
           e.stopPropagation();
           if (e.delta > 4) return;
           const additive = e.shiftKey || e.ctrlKey || e.metaKey;
@@ -1039,11 +1205,13 @@ function FloorZoneItem({
           }
         }}
         onPointerOver={(e) => {
+          if (isInteractiveFloorMode) return;
           e.stopPropagation();
           setHovered(true);
         }}
         onPointerOut={() => setHovered(false)}
         onPointerUp={(e) => {
+          if (isInteractiveFloorMode) return;
           if (!draggedTextureId || !onDropTextureOnSurface) return;
           e.stopPropagation();
           onDropTextureOnSurface(
@@ -1066,7 +1234,8 @@ function FloorZoneItem({
         />
       </mesh>
 
-      {isSelected &&
+      {!isInteractiveFloorMode &&
+        isSelected &&
         zone.points.map((pt, idx) => {
           const isVSelected =
             selectedFloorVertex?.zoneId === zone.id &&
@@ -1096,10 +1265,12 @@ function FloorZoneItem({
 
 function AutoClosedFloorPolygon({
   points,
+  isInteractiveFloorMode,
   draggedTextureId,
   onMaterializeAutoFloorZone,
 }: {
   points: [number, number][];
+  isInteractiveFloorMode: boolean;
   draggedTextureId: string | null;
   onMaterializeAutoFloorZone?: (
     points: [number, number][],
@@ -1140,17 +1311,20 @@ function AutoClosedFloorPolygon({
       position={[0, 0.002, 0]}
       receiveShadow
       onClick={(e) => {
+        if (isInteractiveFloorMode) return;
         e.stopPropagation();
         if (e.delta > 4) return;
         const additive = e.shiftKey || e.ctrlKey || e.metaKey;
         onMaterializeAutoFloorZone?.(points, { selectZone: true, additive });
       }}
       onPointerOver={(e) => {
+        if (isInteractiveFloorMode) return;
         e.stopPropagation();
         setHovered(true);
       }}
       onPointerOut={() => setHovered(false)}
       onPointerUp={(e) => {
+        if (isInteractiveFloorMode) return;
         if (!draggedTextureId || !onMaterializeAutoFloorZone) return;
         e.stopPropagation();
         onMaterializeAutoFloorZone(points, {
@@ -1171,6 +1345,7 @@ function AutoClosedFloorPolygon({
 
 interface StandaloneOpeningItemProps {
   opening: StandaloneOpening;
+  isInteractiveFloorMode: boolean;
   isSelected: boolean;
   onSelect: () => void;
   onStartDrag?: (e: ThreeEvent<PointerEvent>) => void;
@@ -1178,6 +1353,7 @@ interface StandaloneOpeningItemProps {
 
 function StandaloneOpeningItem({
   opening,
+  isInteractiveFloorMode,
   isSelected,
   onSelect,
   onStartDrag,
@@ -1195,11 +1371,13 @@ function StandaloneOpeningItem({
       position={[opening.position[0], yCenter, opening.position[1]]}
       rotation={[0, -rotRad, 0]}
       onClick={(e) => {
+        if (isInteractiveFloorMode) return;
         e.stopPropagation();
         if (e.delta > 4) return;
         onSelect();
       }}
       onPointerDown={(e) => {
+        if (isInteractiveFloorMode) return;
         e.stopPropagation();
         onSelect();
         onStartDrag?.(e);
@@ -1346,6 +1524,7 @@ export function RoomMesh({
     id: string;
     pos: [number, number];
   } | null>(null);
+  const [activeSnapKind, setActiveSnapKind] = useState<'endpoint' | 'wall' | 'grid'>('grid');
 
   const [pivotTarget, setPivotTarget] = useState<THREE.Object3D | null>(null);
   const isDraggingPivotRef = useRef(false);
@@ -1607,6 +1786,29 @@ export function RoomMesh({
         ? calibPoints
         : [];
 
+  const resolveInteractivePoint = (
+    rawX: number,
+    rawZ: number,
+    altKey: boolean
+  ): SnapResult => {
+    if (isDrawingWalls) {
+      const anchor =
+        draftPoints.length > 0 ? draftPoints[draftPoints.length - 1] : null;
+      return computeWallDrawCursorPoint(
+        rawX,
+        rawZ,
+        anchor,
+        activeWalls,
+        draftPoints,
+        altKey
+      );
+    }
+    if (isDrawingFloorZone) {
+      return snapPointDetailed(rawX, rawZ, activeWalls, zoneDraftPoints);
+    }
+    return snapPointDetailed(rawX, rawZ, activeWalls);
+  };
+
   return (
     <group>
       {/* 2D/3D ПИВОТ (TransformControls) за селектиран връх на стена, под или отвор */}
@@ -1635,14 +1837,15 @@ export function RoomMesh({
         onPointerMove={(e) => {
           if (!isInteractiveFloorMode) return;
           e.stopPropagation();
-          const snapped = snapPointToRoom(e.point.x, e.point.z, activeWalls);
-          onHoverPointChange?.(snapped);
+          const res = resolveInteractivePoint(e.point.x, e.point.z, e.altKey);
+          setActiveSnapKind(res.snapKind);
+          onHoverPointChange?.(res.point);
         }}
         onClick={(e) => {
           e.stopPropagation();
           if (e.delta > 4) return;
-          const pt: [number, number] =
-            hoverPoint ?? snapPointToRoom(e.point.x, e.point.z, activeWalls);
+          const res = resolveInteractivePoint(e.point.x, e.point.z, e.altKey);
+          const pt = hoverPoint ?? res.point;
           if (isDrawingWalls) {
             onFloorDrawClick?.(pt);
             return;
@@ -1667,6 +1870,21 @@ export function RoomMesh({
         <meshStandardMaterial color="#1e293b" roughness={0.95} metalness={0.02} />
       </mesh>
 
+      {/* По време на чертаене показваме меки индикатори върху всички съществуващи краища на стени, за да се вижда ясно откъде може да се започне или затвори */}
+      {isInteractiveFloorMode &&
+        activeWalls.map((w) => (
+          <group key={`snap-anchors-${w.id}`}>
+            <mesh position={[w.start[0], pinY - 0.01, w.start[1]]}>
+              <sphereGeometry args={[0.065, 12, 12]} />
+              <meshBasicMaterial color="#64748b" transparent opacity={0.75} />
+            </mesh>
+            <mesh position={[w.end[0], pinY - 0.01, w.end[1]]}>
+              <sphereGeometry args={[0.065, 12, 12]} />
+              <meshBasicMaterial color="#64748b" transparent opacity={0.75} />
+            </mesh>
+          </group>
+        ))}
+
       {/* Визуализация на точките и линията при чертане / калибриране */}
       {isInteractiveFloorMode && (
         <>
@@ -1681,14 +1899,39 @@ export function RoomMesh({
             </mesh>
           ))}
           {hoverPoint && (
-            <mesh position={[hoverPoint[0], pinY, hoverPoint[1]]}>
-              <sphereGeometry args={[0.09, 16, 16]} />
-              <meshStandardMaterial
-                color="#f59e0b"
-                emissive="#d97706"
-                emissiveIntensity={0.6}
-              />
-            </mesh>
+            <group position={[hoverPoint[0], pinY, hoverPoint[1]]}>
+              <mesh>
+                <sphereGeometry
+                  args={[activeSnapKind === 'endpoint' ? 0.12 : 0.09, 16, 16]}
+                />
+                <meshStandardMaterial
+                  color={
+                    activeSnapKind === 'endpoint'
+                      ? '#10b981'
+                      : activeSnapKind === 'wall'
+                        ? '#38bdf8'
+                        : '#f59e0b'
+                  }
+                  emissive={
+                    activeSnapKind === 'endpoint'
+                      ? '#059669'
+                      : activeSnapKind === 'wall'
+                        ? '#0284c7'
+                        : '#d97706'
+                  }
+                  emissiveIntensity={0.65}
+                />
+              </mesh>
+              {activeSnapKind !== 'grid' && (
+                <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+                  <ringGeometry args={[0.15, 0.21, 24]} />
+                  <meshBasicMaterial
+                    color={activeSnapKind === 'endpoint' ? '#34d399' : '#7dd3fc'}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+              )}
+            </group>
           )}
           {activeDraftChain.length > 0 &&
             hoverPoint &&
@@ -1707,7 +1950,7 @@ export function RoomMesh({
                   ]}
                   rotation={[0, -Math.atan2(dz, dx), 0]}
                 >
-                  <boxGeometry args={[len, 0.03, 0.03]} />
+                  <boxGeometry args={[len, 0.035, 0.035]} />
                   <meshBasicMaterial color="#38bdf8" />
                 </mesh>
               );
@@ -1723,6 +1966,7 @@ export function RoomMesh({
         <AutoClosedFloorPolygon
           key={`auto-floor-${idx}`}
           points={poly}
+          isInteractiveFloorMode={isInteractiveFloorMode}
           draggedTextureId={draggedTextureId}
           onMaterializeAutoFloorZone={onMaterializeAutoFloorZone}
         />
@@ -1736,6 +1980,7 @@ export function RoomMesh({
           textures={textures}
           ceilingHeightM={room.ceilingHeightM}
           isTopView={isTopView}
+          isInteractiveFloorMode={isInteractiveFloorMode}
           isSelected={selectedFloorZoneId === zone.id}
           isSurfaceSelected={selectedSurfaces.some((s) =>
             isSameSurface(s, { kind: 'floor', zoneId: zone.id })
@@ -1758,6 +2003,7 @@ export function RoomMesh({
           ceilingHeightM={room.ceilingHeightM}
           textures={textures}
           isTopView={isTopView}
+          isInteractiveFloorMode={isInteractiveFloorMode}
           showVertexHandles={showVertexHandles}
           isWallSelected={selectedWallId === wall.id}
           selectedOpeningId={
@@ -1849,6 +2095,7 @@ export function RoomMesh({
         <StandaloneOpeningItem
           key={op.id}
           opening={op}
+          isInteractiveFloorMode={isInteractiveFloorMode}
           isSelected={selectedStandaloneOpeningId === op.id}
           onSelect={() => onSelectStandaloneOpening(op.id)}
           onStartDrag={(e) => onStartDragStandaloneOpening?.(op.id, e)}

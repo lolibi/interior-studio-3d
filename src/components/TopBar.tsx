@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { EditorTool, PlacementMode } from '../types/editor';
 import type { ViewportOverlaySettings } from '../types/room';
 import type { AuthUser, SystemSettings } from '../types/auth';
@@ -84,7 +84,23 @@ export const TopBar: React.FC<TopBarProps> = ({
   onResetScene,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsRef = useRef<HTMLDivElement | null>(null);
   const showAdminBtn = canAccessAdminPanel(currentUser);
+  const isGuest = !currentUser;
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        settingsRef.current &&
+        !settingsRef.current.contains(e.target as Node)
+      ) {
+        setSettingsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [settingsOpen]);
 
   return (
     <header className="topbar">
@@ -120,35 +136,79 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           className={`btn ${isDrawingWalls ? 'btn-active' : ''}`}
-          onClick={onToggleDrawWalls}
-          title="Чертаене на стени по плана (клик за точки, Esc за край)"
+          onClick={() => {
+            if (isGuest) {
+              onOpenAuthModal();
+              return;
+            }
+            onToggleDrawWalls();
+          }}
+          title={
+            isGuest
+              ? 'Влезте в профил, за да чертаете стени'
+              : 'Чертаене на стени по плана (клик за точки, Esc за край)'
+          }
         >
-          🧱 {isDrawingWalls ? 'Приключи стени' : 'Чертай стени'}
+          {isGuest
+            ? '🔒 Чертай стени'
+            : `🧱 ${isDrawingWalls ? 'Приключи стени' : 'Чертай стени'}`}
         </button>
 
         <button
           type="button"
           className={`btn ${isDrawingFloorZone ? 'btn-active' : ''}`}
-          onClick={onToggleDrawFloorZone}
-          title="Очертай отделна подова зона (настилка)"
+          onClick={() => {
+            if (isGuest) {
+              onOpenAuthModal();
+              return;
+            }
+            onToggleDrawFloorZone();
+          }}
+          title={
+            isGuest
+              ? 'Влезте в профил, за да чертаете подови зони'
+              : 'Очертай отделна подова зона (настилка)'
+          }
         >
-          ⬡ {isDrawingFloorZone ? 'Затвори зона' : 'Подова зона'}
+          {isGuest
+            ? '🔒 Подова зона'
+            : `⬡ ${isDrawingFloorZone ? 'Затвори зона' : 'Подова зона'}`}
         </button>
 
         <button
           type="button"
           className={`btn ${roomPanelOpen ? 'btn-active' : ''}`}
-          onClick={onToggleRoomPanel}
-          title="Шаблони на стаи, височина таван и 2D подложка"
+          onClick={() => {
+            if (isGuest) {
+              onOpenAuthModal();
+              return;
+            }
+            onToggleRoomPanel();
+          }}
+          title={
+            isGuest
+              ? 'Влезте в профил за настройки на стаята'
+              : 'Шаблони на стаи, височина таван и 2D подложка'
+          }
         >
-          🏠 Стая и подложка
+          {isGuest ? '🔒 Стая и подложка' : '🏠 Стая и подложка'}
         </button>
 
         <button
           type="button"
           className="btn"
-          onClick={onOpenBomModal}
-          title="Спецификация, квадратури и разкрой на материали"
+          onClick={() => {
+            if (isGuest) {
+              onOpenAuthModal();
+              return;
+            }
+            onOpenBomModal();
+          }}
+          title={
+            isGuest
+              ? 'Влезте в профил, за да видите спецификацията'
+              : 'Спецификация, квадратури и разкрой на материали'
+          }
         >
           📋 Спецификация
         </button>
@@ -165,6 +225,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           className={`btn ${activeTool === 'move' ? 'btn-active' : ''}`}
+          disabled={isGuest}
           onClick={() => onSelectTool('move')}
         >
           ✥ Местене
@@ -172,6 +233,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           className={`btn ${activeTool === 'rotate' ? 'btn-active' : ''}`}
+          disabled={isGuest}
           onClick={() => onSelectTool('rotate')}
         >
           ↻ Завъртане
@@ -179,6 +241,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           className={`btn ${activeTool === 'scale' ? 'btn-active' : ''}`}
+          disabled={isGuest}
           onClick={() => onSelectTool('scale')}
         >
           ⤢ Мащаб
@@ -187,6 +250,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <select
           className="input-control topbar-select"
           value={placementMode}
+          disabled={isGuest}
           onChange={(e) => onSelectPlacementMode(e.target.value as PlacementMode)}
           title="Режим на поставяне на нови модели"
         >
@@ -195,20 +259,129 @@ export const TopBar: React.FC<TopBarProps> = ({
           <option value="grid">Поставяне: По мрежа</option>
         </select>
 
-        <button
-          type="button"
-          className={`btn ${settingsOpen ? 'btn-active' : ''}`}
-          onClick={() => setSettingsOpen((p) => !p)}
-          title="Настройки на изгледа, размерите и снапването"
-        >
-          ⚙ Настройки
-        </button>
+        <div ref={settingsRef} style={{ position: 'relative' }}>
+          <button
+            type="button"
+            className={`btn ${settingsOpen ? 'btn-active' : ''}`}
+            onClick={() => setSettingsOpen((p) => !p)}
+            title="Настройки на изгледа, размерите и снапването"
+          >
+            ⚙ Настройки
+          </button>
+
+          {settingsOpen && (
+            <div className="settings-popover">
+              <div className="section-label" style={{ marginBottom: 0 }}>
+                Настройки на работното поле
+              </div>
+
+              <label className="settings-row">
+                <span>📏 Размери на стените</span>
+                <input
+                  type="checkbox"
+                  checked={overlaySettings.showWallDimensions}
+                  onChange={(e) =>
+                    onUpdateOverlaySettings({ showWallDimensions: e.target.checked })
+                  }
+                />
+              </label>
+
+              <label className="settings-row">
+                <span>📐 Дебелина на стените</span>
+                <input
+                  type="checkbox"
+                  checked={overlaySettings.showWallThicknessLabels}
+                  onChange={(e) =>
+                    onUpdateOverlaySettings({
+                      showWallThicknessLabels: e.target.checked,
+                    })
+                  }
+                />
+              </label>
+
+              <label className="settings-row">
+                <span>⬛ Площи на стаите (м²)</span>
+                <input
+                  type="checkbox"
+                  checked={overlaySettings.showRoomAreas}
+                  onChange={(e) =>
+                    onUpdateOverlaySettings({ showRoomAreas: e.target.checked })
+                  }
+                />
+              </label>
+
+              <label className="settings-row">
+                <span>🔵 Ъглови точки (дръжки)</span>
+                <input
+                  type="checkbox"
+                  checked={overlaySettings.showVertexHandles}
+                  onChange={(e) =>
+                    onUpdateOverlaySettings({ showVertexHandles: e.target.checked })
+                  }
+                />
+              </label>
+
+              <label className="settings-row">
+                <span>🚪 Отваряне на врати в 2D</span>
+                <input
+                  type="checkbox"
+                  checked={overlaySettings.show2DDoorSwings}
+                  onChange={(e) =>
+                    onUpdateOverlaySettings({ show2DDoorSwings: e.target.checked })
+                  }
+                />
+              </label>
+
+              <label className="settings-row">
+                <span>🧲 Магнитно прилепване (Snap)</span>
+                <input
+                  type="checkbox"
+                  checked={snapEnabled}
+                  onChange={onToggleSnap}
+                />
+              </label>
+
+              <label className="settings-row">
+                <span># Подова мрежа</span>
+                <input
+                  type="checkbox"
+                  checked={overlaySettings.showGrid}
+                  onChange={(e) =>
+                    onUpdateOverlaySettings({ showGrid: e.target.checked })
+                  }
+                />
+              </label>
+
+              <div className="settings-row">
+                <span>Мерни единици</span>
+                <div style={{ display: 'flex', gap: '4px' }}>
+                  <button
+                    type="button"
+                    className={`btn ${overlaySettings.dimensionUnit === 'm' ? 'btn-active' : ''}`}
+                    style={{ padding: '3px 8px', fontSize: '11px' }}
+                    onClick={() => onUpdateOverlaySettings({ dimensionUnit: 'm' })}
+                  >
+                    Метри (м)
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${overlaySettings.dimensionUnit === 'cm' ? 'btn-active' : ''}`}
+                    style={{ padding: '3px 8px', fontSize: '11px' }}
+                    onClick={() => onUpdateOverlaySettings({ dimensionUnit: 'cm' })}
+                  >
+                    Сантиметри (см)
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
 
         <button
           type="button"
           className="btn"
           onClick={onUndo}
-          disabled={!canUndo}
+          disabled={isGuest || !canUndo}
           title="Назад (Ctrl+Z)"
         >
           ↶
@@ -217,7 +390,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           className="btn"
           onClick={onRedo}
-          disabled={!canRedo}
+          disabled={isGuest || !canRedo}
           title="Напред (Ctrl+Y)"
         >
           ↷
@@ -225,25 +398,37 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       <div className="topbar-group">
-        <input
-          type="text"
-          className="input-control topbar-title-input"
-          value={sceneTitle}
-          onChange={(e) => onSceneTitleChange(e.target.value)}
-          placeholder="Име на проекта"
-          title="Наименование на текущия проект"
-        />
+        {currentUser && (
+          <input
+            type="text"
+            className="input-control topbar-title-input"
+            value={sceneTitle}
+            onChange={(e) => onSceneTitleChange(e.target.value)}
+            placeholder="Име на проекта"
+            title="Наименование на текущия проект"
+          />
+        )}
 
         <button
           type="button"
           className="btn btn-active"
-          onClick={onSaveCloud}
-          title="Запази в облака (MySQL)"
+          onClick={() => {
+            if (isGuest) {
+              onOpenAuthModal();
+              return;
+            }
+            onSaveCloud();
+          }}
+          title={
+            isGuest
+              ? 'Влезте в профил, за да запазите проекта'
+              : 'Запази в облака (MySQL)'
+          }
         >
-          ☁ Запази
+          {isGuest ? '🔒 Запази проект' : '☁ Запази'}
         </button>
 
-        {cloudScenes.length > 0 && (
+        {currentUser && cloudScenes.length > 0 && (
           <select
             className="input-control topbar-select"
             value={currentSceneId || ''}
@@ -261,14 +446,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           </select>
         )}
 
-        <button
-          type="button"
-          className="btn"
-          onClick={onResetScene}
-          title="Нова празна сцена"
-        >
-          🗑 Нова
-        </button>
+        {currentUser && (
+          <button
+            type="button"
+            className="btn"
+            onClick={onResetScene}
+            title="Нова празна сцена"
+          >
+            🗑 Нова
+          </button>
+        )}
 
         {showAdminBtn && (
           <button
@@ -305,113 +492,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
       </div>
-
-      {settingsOpen && (
-        <div className="settings-popover">
-          <div className="section-label" style={{ marginBottom: 0 }}>
-            Настройки на работното поле
-          </div>
-
-          <label className="settings-row">
-            <span>📏 Размери на стените</span>
-            <input
-              type="checkbox"
-              checked={overlaySettings.showWallDimensions}
-              onChange={(e) =>
-                onUpdateOverlaySettings({ showWallDimensions: e.target.checked })
-              }
-            />
-          </label>
-
-          <label className="settings-row">
-            <span>📐 Дебелина на стените</span>
-            <input
-              type="checkbox"
-              checked={overlaySettings.showWallThicknessLabels}
-              onChange={(e) =>
-                onUpdateOverlaySettings({
-                  showWallThicknessLabels: e.target.checked,
-                })
-              }
-            />
-          </label>
-
-          <label className="settings-row">
-            <span>⬛ Площи на стаите (м²)</span>
-            <input
-              type="checkbox"
-              checked={overlaySettings.showRoomAreas}
-              onChange={(e) =>
-                onUpdateOverlaySettings({ showRoomAreas: e.target.checked })
-              }
-            />
-          </label>
-
-          <label className="settings-row">
-            <span>🔵 Ъглови точки (дръжки)</span>
-            <input
-              type="checkbox"
-              checked={overlaySettings.showVertexHandles}
-              onChange={(e) =>
-                onUpdateOverlaySettings({ showVertexHandles: e.target.checked })
-              }
-            />
-          </label>
-
-          <label className="settings-row">
-            <span>🚪 Отваряне на врати в 2D</span>
-            <input
-              type="checkbox"
-              checked={overlaySettings.show2DDoorSwings}
-              onChange={(e) =>
-                onUpdateOverlaySettings({ show2DDoorSwings: e.target.checked })
-              }
-            />
-          </label>
-
-          <label className="settings-row">
-            <span>🧲 Магнитно прилепване (Snap)</span>
-            <input
-              type="checkbox"
-              checked={snapEnabled}
-              onChange={onToggleSnap}
-            />
-          </label>
-
-          <label className="settings-row">
-            <span># Подова мрежа</span>
-            <input
-              type="checkbox"
-              checked={overlaySettings.showGrid}
-              onChange={(e) =>
-                onUpdateOverlaySettings({ showGrid: e.target.checked })
-              }
-            />
-          </label>
-
-          <div className="settings-row">
-            <span>Мерни единици</span>
-            <div style={{ display: 'flex', gap: '4px' }}>
-              <button
-                type="button"
-                className={`btn ${overlaySettings.dimensionUnit === 'm' ? 'btn-active' : ''}`}
-                style={{ padding: '3px 8px', fontSize: '11px' }}
-                onClick={() => onUpdateOverlaySettings({ dimensionUnit: 'm' })}
-              >
-                Метри (м)
-              </button>
-              <button
-                type="button"
-                className={`btn ${overlaySettings.dimensionUnit === 'cm' ? 'btn-active' : ''}`}
-                style={{ padding: '3px 8px', fontSize: '11px' }}
-                onClick={() => onUpdateOverlaySettings({ dimensionUnit: 'cm' })}
-              >
-                Сантиметри (см)
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {statusMessage && (
         <div className="topbar-status" role="status">
