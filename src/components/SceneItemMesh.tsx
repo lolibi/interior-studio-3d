@@ -101,6 +101,7 @@ export function SceneItemMesh({
   const materialsByKeyRef = useRef<MaterialSlotMap>(new Map());
   const originalBackupRef = useRef<MaterialBackupMap>(new Map());
 
+  const isLocked = Boolean(item.locked);
   const safeDims = model.dimensionsCm ?? { width: 100, height: 100, depth: 100 };
   const targetW = Math.max(0.01, (safeDims.width || 100) / 100);
   const targetH = Math.max(0.01, (safeDims.height || 100) / 100);
@@ -288,7 +289,7 @@ export function SceneItemMesh({
   }, [groupObj, item.position, item.rotation, item.scale, item.mirrored]);
 
   function clampObjectTransform() {
-    if (!groupObj) return;
+    if (!groupObj || isLocked) return;
     const mirrorSign = item.mirrored ? -1 : 1;
 
     if (groupObj.position.y < 0) {
@@ -370,7 +371,7 @@ export function SceneItemMesh({
   }
 
   function commitTransform() {
-    if (!groupObj) return;
+    if (!groupObj || isLocked) return;
     clampObjectTransform();
 
     const nextPos: [number, number, number] = [
@@ -416,16 +417,21 @@ export function SceneItemMesh({
         {isSelected && (
           <mesh position={[0, targetH / 2, 0]}>
             <boxGeometry args={[targetW + 0.015, targetH + 0.015, targetD + 0.015]} />
-            <meshBasicMaterial color="#38bdf8" wireframe transparent opacity={0.55} />
+            <meshBasicMaterial
+              color={isLocked ? '#f59e0b' : '#38bdf8'}
+              wireframe
+              transparent
+              opacity={0.55}
+            />
           </mesh>
         )}
       </group>
 
-      {isSelected && wallGuides.length > 0 && (
+      {isSelected && !isLocked && wallGuides.length > 0 && (
         <FurnitureWallGuides guides={wallGuides} />
       )}
 
-      {isSelected && groupObj && (
+      {isSelected && groupObj && !isLocked && (
         <TransformControls
           object={groupObj}
           mode={transformTool}

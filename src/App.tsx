@@ -45,6 +45,7 @@ import {
   loadScene,
   logoutUser,
   saveScene,
+  shareScene,
   uploadFloorplanFile,
 } from './utils/apiClient';
 import type { CloudSceneListItem } from './utils/apiClient';
@@ -61,6 +62,7 @@ import { ParametricBuilderModal } from './components/ParametricBuilderModal';
 import { ProjectBomModal } from './components/ProjectBomModal';
 import { AuthModal } from './components/AuthModal';
 import { AdminPage } from './components/AdminPage';
+import { AdminWallGlbImportButton } from './components/AdminWallGlbImportButton';
 
 interface SceneHistorySnapshot {
   room: RoomConfig;
@@ -611,7 +613,7 @@ export function App() {
     setSceneState,
   ]);
 
-  // Облачно запазване, зареждане и изтриване
+  // Облачно запазване, споделяне, зареждане и изтриване
   const handleSaveCloud = async () => {
     if (!currentUser) {
       setAuthModalOpen(true);
@@ -627,11 +629,43 @@ export function App() {
       });
       setCurrentSceneId(res.id);
       setSceneTitle(res.title);
-      showStatus(`☁ Проектът „${res.title}“ е запазен в облака.`);
+      if (res.savedAsCopy) {
+        showStatus(`☁ Споделеният проект е запазен като твое копие „${res.title}“.`);
+      } else {
+        showStatus(`☁ Проектът „${res.title}“ е запазен в облака.`);
+      }
       const updatedList = await listScenes();
       setCloudScenes(updatedList);
     } catch (err: any) {
       showStatus(`❌ ${err?.message || 'Грешка при запазване.'}`);
+    }
+  };
+
+  const handleShareCloud = async (email: string) => {
+    if (!currentUser) {
+      setAuthModalOpen(true);
+      return;
+    }
+    try {
+      let targetSceneId = currentSceneId;
+      if (!targetSceneId) {
+        const saved = await saveScene({
+          title: sceneTitle.trim() || 'Проект без име',
+          objects: sceneObjects,
+          room,
+          walls: room.walls,
+        });
+        targetSceneId = saved.id;
+        setCurrentSceneId(saved.id);
+        setSceneTitle(saved.title);
+        const updatedList = await listScenes();
+        setCloudScenes(updatedList);
+      }
+      const res = await shareScene(targetSceneId, email);
+      showStatus(`🤝 ${res.message}`);
+    } catch (err: any) {
+      showStatus(`❌ ${err?.message || 'Грешка при споделяне на проекта.'}`);
+      throw err;
     }
   };
 
@@ -678,60 +712,6 @@ export function App() {
       showStatus(`🗑 Проектът „${label}“ беше изтрит.`);
     } catch (err: any) {
       showStatus(`❌ ${err?.message || 'Грешка при изтриване на проекта.'}`);
-    }
-  };
-
-  const handleExportJson = () => {
-    const payload = {
-      version: 2,
-      savedAt: new Date().toISOString(),
-      title: sceneTitle.trim() || 'Интериорен проект',
-      room,
-      walls: room.walls,
-      objects: sceneObjects,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    const safeName = (sceneTitle.trim() || 'project')
-      .replace(/[^a-zA-Zа-яА-Я0-9_-]+/g, '_')
-      .slice(0, 50);
-    a.download = `${safeName || 'project'}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    showStatus('⬇ Проектът е изтеглен като JSON файл.');
-  };
-
-  const handleImportJson = async (file: File) => {
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      const safeRoom = normalizeLoadedRoom(parsed?.room, parsed?.walls);
-      const safeObjects = normalizeLoadedObjects(parsed?.objects);
-      resetHistory({
-        room: safeRoom,
-        objects: safeObjects,
-      });
-      setCurrentSceneId(undefined);
-      setSceneTitle(
-        typeof parsed?.title === 'string' && parsed.title.trim() !== ''
-          ? parsed.title.trim()
-          : file.name.replace(/\.json$/i, '')
-      );
-      setSelectedInstanceId(null);
-      setSelectedWallId(null);
-      setSelectedOpeningId(null);
-      setSelectedStandaloneOpeningId(null);
-      setSelectedFloorZoneId(null);
-      setSelectedSurfaces([]);
-      showStatus(`⬆ Зареден локален файл: ${file.name}`);
-    } catch (err: any) {
-      showStatus(`❌ Невалиден JSON файл: ${err?.message || 'Грешка при четене'}`);
     }
   };
 
@@ -1352,8 +1332,7 @@ export function App() {
         onSaveCloud={handleSaveCloud}
         onLoadCloud={handleLoadCloud}
         onDeleteCloud={handleDeleteCloud}
-        onExportJson={handleExportJson}
-        onImportJson={handleImportJson}
+        onShareCloud={handleShareCloud}
         onUndo={undo}
         onRedo={redo}
         onResetScene={handleResetScene}
@@ -1402,6 +1381,29 @@ export function App() {
             >
               Правоъгълна 5 × 4 м
             </button>
+
+            <AdminWallGlbImportButton
+              currentUser={currentUser}
+              onStatus={showStatus}
+onWallsImported={(walls: WallSegment[], ceilingHeightM: number) => {
+  setSceneState(
+    (curr) => ({
+      ...curr,
+      room: {
+        ...curr.room,
+        walls,
+        ceilingHeightM,
+        openings: [],
+        floorZones: [],
+      },
+    }),
+    true
+  );
+  setSelectedWallId(null);
+  setSelectedFloorZoneId(null);
+  setSelectedSurfaces([]);
+}}
+            />
           </div>
 
           <div className="divider-v" />

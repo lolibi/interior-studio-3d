@@ -41,8 +41,7 @@ export interface TopBarProps {
   onSaveCloud: () => void;
   onLoadCloud: (id: string) => void;
   onDeleteCloud?: (id: string) => void;
-  onExportJson?: () => void;
-  onImportJson?: (file: File) => void;
+  onShareCloud?: (email: string) => Promise<void>;
   onUndo: () => void;
   onRedo: () => void;
   onResetScene: () => void;
@@ -83,17 +82,24 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSaveCloud,
   onLoadCloud,
   onDeleteCloud,
-  onExportJson,
-  onImportJson,
+  onShareCloud,
   onUndo,
   onRedo,
   onResetScene,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareEmail, setShareEmail] = useState('');
+  const [isSharing, setIsSharing] = useState(false);
+
   const settingsRef = useRef<HTMLDivElement | null>(null);
+  const shareRef = useRef<HTMLDivElement | null>(null);
+
   const showAdminBtn = canAccessAdminPanel(currentUser);
   const isGuest = !currentUser;
+
+  const activeCloudScene = cloudScenes.find((sc) => sc.id === currentSceneId);
+  const isCurrentSceneShared = Boolean(activeCloudScene?.isShared);
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -108,6 +114,31 @@ export const TopBar: React.FC<TopBarProps> = ({
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!shareOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (shareRef.current && !shareRef.current.contains(e.target as Node)) {
+        setShareOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [shareOpen]);
+
+  const handleShareSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = shareEmail.trim();
+    if (!trimmed || !onShareCloud || isSharing) return;
+    setIsSharing(true);
+    try {
+      await onShareCloud(trimmed);
+      setShareEmail('');
+      setShareOpen(false);
+    } finally {
+      setIsSharing(false);
+    }
+  };
 
   return (
     <header className="topbar">
@@ -429,11 +460,80 @@ export const TopBar: React.FC<TopBarProps> = ({
           title={
             isGuest
               ? 'Влезте в профил, за да запазите проекта'
-              : 'Запази в облака (MySQL)'
+              : isCurrentSceneShared
+                ? 'Запази промените като твое лично копие'
+                : 'Запази в облака'
           }
         >
-          {isGuest ? '🔒 Запази проект' : '☁ Запази'}
+          {isGuest
+            ? '🔒 Запази проект'
+            : isCurrentSceneShared
+              ? '☁ Запази копие'
+              : '☁ Запази'}
         </button>
+
+        {currentUser && onShareCloud && !isCurrentSceneShared && (
+          <div ref={shareRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className={`btn ${shareOpen ? 'btn-active' : ''}`}
+              onClick={() => setShareOpen((prev) => !prev)}
+              title="Сподели този проект с друг регистриран потребител по имейл"
+            >
+              🤝 Сподели
+            </button>
+
+            {shareOpen && (
+              <form
+                onSubmit={handleShareSubmit}
+                className="settings-popover"
+                style={{ right: 0, left: 'auto', width: '280px' }}
+              >
+                <div className="section-label" style={{ marginBottom: 0 }}>
+                  Споделяне на проект
+                </div>
+                <p
+                  style={{
+                    margin: 0,
+                    fontSize: '11.5px',
+                    color: '#94a3b8',
+                    lineHeight: 1.4,
+                  }}
+                >
+                  Въведи имейла на потребителя, с когото искаш да споделиш „
+                  {sceneTitle.trim() || 'текущия проект'}“.
+                </p>
+                <input
+                  type="email"
+                  required
+                  autoFocus
+                  className="input-control"
+                  placeholder="user@example.com"
+                  value={shareEmail}
+                  onChange={(e) => setShareEmail(e.target.value)}
+                />
+                <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ fontSize: '11px', padding: '4px 8px' }}
+                    onClick={() => setShareOpen(false)}
+                  >
+                    Отказ
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-active"
+                    disabled={isSharing || !shareEmail.trim()}
+                    style={{ fontSize: '11px', padding: '4px 10px' }}
+                  >
+                    {isSharing ? 'Споделяне...' : 'Изпрати достъп'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
 
         {currentUser && cloudScenes.length > 0 && (
           <select
@@ -442,18 +542,20 @@ export const TopBar: React.FC<TopBarProps> = ({
             onChange={(e) => {
               if (e.target.value) onLoadCloud(e.target.value);
             }}
-            title="Зареди запазен проект от облака"
+            title="Зареди запазен или споделен проект от облака"
           >
             <option value="">☁ Облачни проекти ({cloudScenes.length})</option>
             {cloudScenes.map((sc) => (
               <option key={sc.id} value={sc.id}>
-                {sc.title}
+                {sc.isShared
+                  ? `🤝 ${sc.title}${sc.sharedByName ? ` (от ${sc.sharedByName})` : ''}`
+                  : sc.title}
               </option>
             ))}
           </select>
         )}
 
-        {currentUser && currentSceneId && onDeleteCloud && (
+        {currentUser && currentSceneId && !isCurrentSceneShared && onDeleteCloud && (
           <button
             type="button"
             className="btn"
@@ -462,43 +564,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             🗑 Изтрий проект
           </button>
-        )}
-
-        {currentUser && onExportJson && (
-          <button
-            type="button"
-            className="btn"
-            onClick={onExportJson}
-            title="Изтегли проекта като JSON файл"
-          >
-            ⬇ JSON
-          </button>
-        )}
-
-        {currentUser && onImportJson && (
-          <>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => importInputRef.current?.click()}
-              title="Зареди проект от JSON файл"
-            >
-              ⬆ JSON
-            </button>
-            <input
-              ref={importInputRef}
-              type="file"
-              accept=".json,application/json"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  onImportJson(file);
-                  e.target.value = '';
-                }
-              }}
-            />
-          </>
         )}
 
         {currentUser && (

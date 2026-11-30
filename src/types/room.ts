@@ -139,6 +139,17 @@ export interface FloorplanUnderlay {
   visible: boolean;
 }
 
+export interface WallGlbUnderlay {
+  glbUrl: string;
+  fileName?: string;
+  offsetX: number;
+  offsetY: number;
+  offsetZ: number;
+  rotationDeg: number;
+  scale: number;
+  visible: boolean;
+}
+
 export interface RoomConfig {
   templateId: string | null;
   templateName: string | null;
@@ -151,6 +162,7 @@ export interface RoomConfig {
   floorZones?: FloorZone[];
   savedCameras?: SavedCamera[];
   floorplan: FloorplanUnderlay | null;
+  wallGlb?: WallGlbUnderlay | null;
 }
 
 export interface ApartmentTemplate {
@@ -1099,6 +1111,6 @@ export function createDefaultRoomConfig(): RoomConfig {
     floorZones: [],
     savedCameras: [],
     floorplan: null,
+    wallGlb: null,
   };
-
 }

@@ -430,6 +430,25 @@ export async function uploadGlbFile(file: File, adminPassword?: string): Promise
   return data.url;
 }
 
+export async function uploadWallGlbFile(
+  file: File,
+  adminPassword?: string
+): Promise<{ url: string; fileName: string }> {
+  const formData = new FormData();
+  formData.append('file', file);
+  const res = await fetch(buildUrl('upload_wall_glb'), {
+    method: 'POST',
+    headers: buildHeaders(adminPassword, false),
+    body: formData,
+  });
+  const data = await parseJsonResponse<{ ok: boolean; url?: string; fileName?: string }>(
+    res,
+    'Неуспешно качване на .glb стени.'
+  );
+  if (!data.url) throw new Error('Сървърът не върна URL за .glb стените.');
+  return { url: data.url, fileName: data.fileName || file.name };
+}
+
 export async function uploadPreviewFile(file: File, adminPassword?: string): Promise<string> {
   const formData = new FormData();
   formData.append('file', file);
@@ -604,6 +623,8 @@ export interface CloudSceneListItem {
   userId?: string | null;
   ownerName?: string | null;
   ownerEmail?: string | null;
+  isShared?: boolean;
+  sharedByName?: string | null;
   updatedAt?: string;
 }
 
@@ -638,17 +659,35 @@ export async function saveScene(payload: {
   objects: SavedScene['objects'];
   room?: RoomConfig;
   walls?: any[];
-}): Promise<{ id: string; title: string }> {
+}): Promise<{ id: string; title: string; savedAsCopy?: boolean }> {
   const res = await fetch(buildUrl('save_scene'), {
     method: 'POST',
     headers: buildHeaders(undefined, true),
     body: JSON.stringify(payload),
   });
-  const data = await parseJsonResponse<{ ok: boolean; id: string; title: string }>(
+  const data = await parseJsonResponse<{
+    ok: boolean;
+    id: string;
+    title: string;
+    savedAsCopy?: boolean;
+  }>(res, 'Неуспешно запазване на проекта.');
+  return { id: data.id, title: data.title, savedAsCopy: data.savedAsCopy };
+}
+
+export async function shareScene(
+  sceneId: string,
+  email: string
+): Promise<{ message: string }> {
+  const res = await fetch(buildUrl('share_scene'), {
+    method: 'POST',
+    headers: buildHeaders(undefined, true),
+    body: JSON.stringify({ sceneId, email }),
+  });
+  const data = await parseJsonResponse<{ ok: boolean; message?: string }>(
     res,
-    'Неуспешно запазване на проекта.'
+    'Неуспешно споделяне на проекта.'
   );
-  return { id: data.id, title: data.title };
+  return { message: data.message || 'Проектът е споделен успешно.' };
 }
 
 export async function deleteScene(id: string): Promise<void> {

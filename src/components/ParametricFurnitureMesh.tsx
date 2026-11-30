@@ -1363,7 +1363,7 @@ function KitchenGeometry({
   const baseD = Math.max(0.45, spec.depthCm / 100);
   const plinthH = Math.max(0, Math.min(0.2, spec.plinthHeightCm / 100));
   const topT = Math.max(0.015, spec.countertopThicknessCm / 100);
- const overhang = Math.max(0, (spec.countertopOverhangCm ?? 0) / 100);
+  const overhang = Math.max(0, (spec.countertopOverhangCm ?? 0) / 100);
   const baseTotalH = Math.max(0.65, spec.baseHeightCm / 100);
   const baseBoxH = Math.max(0.45, baseTotalH - plinthH - topT);
 
@@ -1647,6 +1647,8 @@ export function ParametricFurnitureMesh({
   const [wallGuides, setWallGuides] = useState<WallDistanceGuide[]>([]);
   const isDraggingRef = useRef(false);
 
+  const isLocked = Boolean(item.locked);
+
   const snapDims = useMemo(() => {
     const sx = Math.abs(item.scale[0] || 1);
     const sz = Math.abs(item.scale[2] || 1);
@@ -1696,7 +1698,7 @@ export function ParametricFurnitureMesh({
   }, [targetObj, item.position, item.rotation, item.scale, item.mirrored]);
 
   const handleDragChange = () => {
-    if (!targetObj) return;
+    if (!targetObj || isLocked) return;
     if (targetObj.position.y < 0) {
       targetObj.position.y = 0;
     }
@@ -1751,11 +1753,11 @@ export function ParametricFurnitureMesh({
         ) : null}
       </group>
 
-      {isSelected && wallGuides.length > 0 && (
+      {isSelected && !isLocked && wallGuides.length > 0 && (
         <FurnitureWallGuides guides={wallGuides} />
       )}
 
-      {isSelected && targetObj && (
+      {isSelected && targetObj && !isLocked && (
         <TransformControls
           object={targetObj}
           mode={transformTool}
@@ -1769,7 +1771,7 @@ export function ParametricFurnitureMesh({
             isDraggingRef.current = false;
             onDraggingChange(false);
             setWallGuides([]);
-            if (!targetObj) return;
+            if (!targetObj || isLocked) return;
             handleDragChange();
             onTransformChange(
               item.instanceId,
