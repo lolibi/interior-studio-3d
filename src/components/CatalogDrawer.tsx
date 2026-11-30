@@ -23,6 +23,7 @@ export interface CatalogDrawerProps {
   onApplyTextureToSelected: (texture: CatalogTexture) => void;
   onApplyFloorTexture: (texture: CatalogTexture) => void;
   onApplyWallTexture: (texture: CatalogTexture) => void;
+  onRequireAuth?: (message?: string) => void;
   onCreateModel?: (input: CreateModelInput) => Promise<CatalogModel>;
   onUpdateModel?: (id: string, input: Partial<CreateModelInput>) => Promise<CatalogModel>;
   onDeleteModel?: (id: string) => Promise<void>;
@@ -48,8 +49,10 @@ export const CatalogDrawer: React.FC<CatalogDrawerProps> = ({
   onApplyTextureToSelected,
   onApplyFloorTexture,
   onApplyWallTexture,
+  onRequireAuth,
 }) => {
   const [tab, setTab] = useState<'models' | 'textures'>('models');
+  const [lockNotice, setLockNotice] = useState<string | null>(null);
 
   const [modelSearch, setModelSearch] = useState('');
   const [modelCategory, setModelCategory] = useState<string>('all');
@@ -63,11 +66,33 @@ export const CatalogDrawer: React.FC<CatalogDrawerProps> = ({
   const [textureFinish, setTextureFinish] = useState<string>('all');
   const [texturePage, setTexturePage] = useState<number>(1);
 
+  const isGuest = !currentUser;
+
   const canUsePremium = isPlanAllowed(
     currentUser,
     systemSettings?.planConfigs,
     'allowPremiumCatalog'
   );
+
+  const canUseParametric = isPlanAllowed(
+    currentUser,
+    systemSettings?.planConfigs,
+    'allowParametricGenerators'
+  );
+
+  const handleBlockedAction = (itemName: string, requiresPro: boolean) => {
+    if (isGuest) {
+      const msg = requiresPro
+        ? `„${itemName}“ е PRO елемент. Влезте в профил с активен PRO абонамент.`
+        : 'Влезте в профила си, за да добавяте и редактирате елементи в сцената.';
+      setLockNotice(msg);
+      onRequireAuth?.(msg);
+      return;
+    }
+    setLockNotice(
+      `„${itemName}“ изисква активен PRO план. Свържете се с администратор за надграждане.`
+    );
+  };
 
   const activeModels = useMemo(
     () => models.filter((m) => m.isActive !== false),
@@ -222,10 +247,23 @@ export const CatalogDrawer: React.FC<CatalogDrawerProps> = ({
           type="button"
           className="btn btn-active"
           style={{ width: '100%', padding: '7px 10px', fontSize: '12px', fontWeight: 600 }}
-          onClick={onOpenParametricBuilder}
-          title="Създай гардероб или кухня по индивидуални размери"
+          onClick={() => {
+            if (isGuest || !canUseParametric) {
+              handleBlockedAction('Генератор Гардероб / Кухня', true);
+              return;
+            }
+            setLockNotice(null);
+            onOpenParametricBuilder();
+          }}
+          title={
+            isGuest || !canUseParametric
+              ? 'Изисква PRO абонамент'
+              : 'Създай гардероб или кухня по индивидуални размери'
+          }
         >
-          ✨ Създай Гардероб / Кухня
+          {isGuest || !canUseParametric
+            ? '🔒 Създай Гардероб / Кухня (PRO)'
+            : '✨ Създай Гардероб / Кухня'}
         </button>
       </div>
 
@@ -234,7 +272,10 @@ export const CatalogDrawer: React.FC<CatalogDrawerProps> = ({
           type="button"
           className={`btn ${tab === 'models' ? 'btn-active' : ''}`}
           style={{ flex: 1 }}
-          onClick={() => setTab('models')}
+          onClick={() => {
+            setTab('models');
+            setLockNotice(null);
+          }}
         >
           🛋 3D Модели ({activeModels.length})
         </button>
@@ -242,11 +283,28 @@ export const CatalogDrawer: React.FC<CatalogDrawerProps> = ({
           type="button"
           className={`btn ${tab === 'textures' ? 'btn-active' : ''}`}
           style={{ flex: 1 }}
-          onClick={() => setTab('textures')}
+          onClick={() => {
+            setTab('textures');
+            setLockNotice(null);
+          }}
         >
           🎨 Текстури ({activeTextures.length})
         </button>
       </div>
+
+      {lockNotice && (
+        <div className="catalog-alert">
+          <span>🔒 {lockNotice}</span>
+          <button
+            type="button"
+            className="btn"
+            style={{ padding: '3px 8px', fontSize: '11px' }}
+            onClick={() => setLockNotice(null)}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="catalog-alert">
@@ -340,27 +398,59 @@ export const CatalogDrawer: React.FC<CatalogDrawerProps> = ({
           ) : (
             <div className="catalog-grid">
               {pagedModels.map((model) => {
-                const locked = Boolean(model.isPremium && !canUsePremium);
+                const isProLocked = Boolean(model.isPremium && !canUsePremium);
+                const isDisabled = isGuest || isProLocked;
                 return (
-                  <button
+                  <div
                     key={model.id}
-                    type="button"
-                    className={`catalog-card ${locked ? 'catalog-card-locked' : ''}`}
-                    onClick={() => onSelectModel(model)}
+                    role="button"
+                    tabIndex={0}
+                    draggable={!isDisabled}
+                    className={`catalog-card ${isDisabled ? 'catalog-card-locked' : ''}`}
+                    onDragStart={(e) => {
+                      if (isDisabled) {
+                        e.preventDefault();
+                        handleBlockedAction(model.name, Boolean(model.isPremium));
+                        return;
+                      }
+                      e.dataTransfer.setData(
+                        'application/x-catalog-model-id',
+                        model.id
+                      );
+                      e.dataTransfer.setData('text/plain', model.id);
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    onClick={() => {
+                      if (isDisabled) {
+                        handleBlockedAction(model.name, Boolean(model.isPremium));
+                        return;
+                      }
+                      setLockNotice(null);
+                      onSelectModel(model);
+                    }}
                     title={
-                      locked
-                        ? `${model.name} (Премиум модел)`
-                        : `Добави ${model.name} (${model.dimensionsCm.width}×${model.dimensionsCm.depth}×${model.dimensionsCm.height} см)`
+                      isProLocked
+                        ? `${model.name} (Изисква PRO абонамент)`
+                        : isGuest
+                          ? 'Влезте в профил, за да добавите модела'
+                          : `Кликни или провлачи в сцената: ${model.name} (${model.dimensionsCm.width}×${model.dimensionsCm.depth}×${model.dimensionsCm.height} см)`
                     }
                   >
                     <div className="catalog-card-thumb">
                       {model.previewUrl ? (
-                        <img src={model.previewUrl} alt={model.name} loading="lazy" />
+                        <img
+                          src={model.previewUrl}
+                          alt={model.name}
+                          loading="lazy"
+                          draggable={false}
+                        />
                       ) : (
                         <span style={{ fontSize: '22px' }}>📦</span>
                       )}
                       {model.isPremium && (
-                        <span className="catalog-badge-premium">★ PRO</span>
+                        <span className="catalog-badge-premium">
+                          {isProLocked ? '🔒 PRO' : '★ PRO'}
+                        </span>
                       )}
                     </div>
                     <div className="catalog-card-title">{model.name}</div>
@@ -373,7 +463,7 @@ export const CatalogDrawer: React.FC<CatalogDrawerProps> = ({
                         {[model.color, model.material].filter(Boolean).join(' · ')}
                       </div>
                     )}
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -467,16 +557,24 @@ export const CatalogDrawer: React.FC<CatalogDrawerProps> = ({
           ) : (
             <div className="catalog-grid">
               {pagedTextures.map((tex) => {
-                const locked = Boolean(tex.isPremium && !canUsePremium);
+                const isProLocked = Boolean(tex.isPremium && !canUsePremium);
+                const isDisabled = isGuest || isProLocked;
                 return (
                   <div
                     key={tex.id}
-                    className={`catalog-card ${locked ? 'catalog-card-locked' : ''}`}
+                    className={`catalog-card ${isDisabled ? 'catalog-card-locked' : ''}`}
                   >
                     <div className="catalog-card-thumb">
-                      <img src={tex.mapUrl} alt={tex.name} loading="lazy" />
+                      <img
+                        src={tex.mapUrl}
+                        alt={tex.name}
+                        loading="lazy"
+                        draggable={false}
+                      />
                       {tex.isPremium && (
-                        <span className="catalog-badge-premium">★ PRO</span>
+                        <span className="catalog-badge-premium">
+                          {isProLocked ? '🔒 PRO' : '★ PRO'}
+                        </span>
                       )}
                     </div>
                     <div className="catalog-card-title">{tex.name}</div>
@@ -489,7 +587,14 @@ export const CatalogDrawer: React.FC<CatalogDrawerProps> = ({
                         type="button"
                         className="btn"
                         style={{ flex: 1, padding: '3px 5px', fontSize: '10.5px' }}
-                        onClick={() => onApplyTextureToSelected(tex)}
+                        onClick={() => {
+                          if (isDisabled) {
+                            handleBlockedAction(tex.name, Boolean(tex.isPremium));
+                            return;
+                          }
+                          setLockNotice(null);
+                          onApplyTextureToSelected(tex);
+                        }}
                         title="Приложи върху избрания 3D обект"
                       >
                         Обект
@@ -498,7 +603,14 @@ export const CatalogDrawer: React.FC<CatalogDrawerProps> = ({
                         type="button"
                         className="btn"
                         style={{ flex: 1, padding: '3px 5px', fontSize: '10.5px' }}
-                        onClick={() => onApplyFloorTexture(tex)}
+                        onClick={() => {
+                          if (isDisabled) {
+                            handleBlockedAction(tex.name, Boolean(tex.isPremium));
+                            return;
+                          }
+                          setLockNotice(null);
+                          onApplyFloorTexture(tex);
+                        }}
                         title="Приложи върху пода"
                       >
                         Под
@@ -507,7 +619,14 @@ export const CatalogDrawer: React.FC<CatalogDrawerProps> = ({
                         type="button"
                         className="btn"
                         style={{ flex: 1, padding: '3px 5px', fontSize: '10.5px' }}
-                        onClick={() => onApplyWallTexture(tex)}
+                        onClick={() => {
+                          if (isDisabled) {
+                            handleBlockedAction(tex.name, Boolean(tex.isPremium));
+                            return;
+                          }
+                          setLockNotice(null);
+                          onApplyWallTexture(tex);
+                        }}
                         title="Приложи върху стените"
                       >
                         Стени

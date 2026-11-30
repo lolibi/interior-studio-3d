@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Canvas } from '@react-three/fiber';
+import { Canvas, useThree } from '@react-three/fiber';
 import { ParametricFurnitureMesh } from './ParametricFurnitureMesh';
 import {
   Environment,
@@ -37,13 +37,13 @@ import { RoomMesh } from './RoomMesh';
 import { SceneItemMesh } from './SceneItemMesh';
 import type { DiscoveredMaterialSlot } from './SceneItemMesh';
 
-
 export type ViewportCameraMode = '3d' | 'top';
 
 interface Viewport3DProps {
   room: RoomConfig;
   viewMode?: ViewportCameraMode;
   overlaySettings?: ViewportOverlaySettings;
+  isGuest?: boolean;
   selectedWallId?: string | null;
   selectedOpeningId?: string | null;
   selectedStandaloneOpeningId?: string | null;
@@ -59,6 +59,7 @@ interface Viewport3DProps {
   onSelectSurface?: (target: SurfaceTarget, additive: boolean) => void;
   onClearSurfaceSelection?: () => void;
   onDropTextureOnSurface?: (target: SurfaceTarget, textureId: string) => void;
+  onDropCatalogModel?: (modelId: string, position: [number, number, number]) => void;
   onMaterializeAutoFloorZone?: (
     points: [number, number][],
     options?: { textureId?: string | null; selectZone?: boolean; additive?: boolean }
@@ -108,7 +109,6 @@ interface SegmentDimensionBadge {
   key: string;
   position: [number, number, number];
   lengthM: number;
-  angleDeg: number;
   isActivePreview: boolean;
 }
 
@@ -149,22 +149,84 @@ function computeSegmentBadge(
   const nz = dx / lengthM;
   const offset = 0.28;
 
-  let angleDeg = Math.round(((Math.atan2(dz, dx) * 180) / Math.PI) * 10) / 10;
-  if (angleDeg < 0) angleDeg += 360;
-
   return {
     key,
     position: [midX + nx * offset, yHeight, midZ + nz * offset],
     lengthM: Math.round(lengthM * 100) / 100,
-    angleDeg,
     isActivePreview,
   };
+}
+
+function FloorDropProjector({
+  onDropCatalogModel,
+}: {
+  onDropCatalogModel?: (modelId: string, position: [number, number, number]) => void;
+}) {
+  const { camera, gl } = useThree();
+  const callbackRef = useRef(onDropCatalogModel);
+  callbackRef.current = onDropCatalogModel;
+
+  useEffect(() => {
+    const dom = gl.domElement;
+    if (!dom) return;
+
+    const raycaster = new THREE.Raycaster();
+    const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const hitPoint = new THREE.Vector3();
+    const ndc = new THREE.Vector2();
+
+    const handleDragOver = (e: DragEvent) => {
+      if (!e.dataTransfer) return;
+      const types = Array.from(e.dataTransfer.types || []);
+      if (
+        types.includes('application/x-catalog-model-id') ||
+        types.includes('text/plain')
+      ) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      }
+    };
+
+    const handleDrop = (e: DragEvent) => {
+      const modelId =
+        e.dataTransfer?.getData('application/x-catalog-model-id') ||
+        e.dataTransfer?.getData('text/plain');
+      if (!modelId || !callbackRef.current) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rect = dom.getBoundingClientRect();
+      ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+      raycaster.setFromCamera(ndc, camera);
+      const intersected = raycaster.ray.intersectPlane(floorPlane, hitPoint);
+      if (intersected) {
+        const snappedX = Math.round(hitPoint.x * 20) / 20;
+        const snappedZ = Math.round(hitPoint.z * 20) / 20;
+        callbackRef.current(modelId, [snappedX, 0, snappedZ]);
+      } else {
+        callbackRef.current(modelId, [0, 0, 0]);
+      }
+    };
+
+    dom.addEventListener('dragover', handleDragOver);
+    dom.addEventListener('drop', handleDrop);
+    return () => {
+      dom.removeEventListener('dragover', handleDragOver);
+      dom.removeEventListener('drop', handleDrop);
+    };
+  }, [camera, gl]);
+
+  return null;
 }
 
 export function Viewport3D({
   room,
   viewMode = '3d',
   overlaySettings = DEFAULT_OVERLAY_SETTINGS,
+  isGuest = false,
   selectedWallId = null,
   selectedOpeningId = null,
   selectedStandaloneOpeningId = null,
@@ -180,6 +242,7 @@ export function Viewport3D({
   onSelectSurface,
   onClearSurfaceSelection,
   onDropTextureOnSurface,
+  onDropCatalogModel,
   onMaterializeAutoFloorZone,
   onSelectOpening,
   onSelectStandaloneOpening,
@@ -382,6 +445,8 @@ export function Viewport3D({
     >
       <color attach="background" args={['#0b1120']} />
 
+      <FloorDropProjector onDropCatalogModel={onDropCatalogModel} />
+
       {isTopOrtho ? (
         <OrthographicCamera
           makeDefault
@@ -462,52 +527,58 @@ export function Viewport3D({
         textures={textures}
         transformTool={transformTool}
         isTopView={isTopOrtho}
-        showVertexHandles={overlaySettings.showVertexHandles}
+        showVertexHandles={!isGuest && overlaySettings.showVertexHandles}
         show2DDoorSwings={overlaySettings.show2DDoorSwings}
-        selectedWallId={selectedWallId}
-        selectedOpeningId={selectedOpeningId}
-        selectedStandaloneOpeningId={selectedStandaloneOpeningId}
-        selectedFloorZoneId={selectedFloorZoneId}
-        selectedSurfaces={selectedSurfaces}
-        draggedTextureId={draggedTextureId}
-        selectedWallVertex={selectedWallVertex}
-        selectedFloorVertex={selectedFloorVertex}
+        selectedWallId={isGuest ? null : selectedWallId}
+        selectedOpeningId={isGuest ? null : selectedOpeningId}
+        selectedStandaloneOpeningId={isGuest ? null : selectedStandaloneOpeningId}
+        selectedFloorZoneId={isGuest ? null : selectedFloorZoneId}
+        selectedSurfaces={isGuest ? [] : selectedSurfaces}
+        draggedTextureId={isGuest ? null : draggedTextureId}
+        selectedWallVertex={isGuest ? null : selectedWallVertex}
+        selectedFloorVertex={isGuest ? null : selectedFloorVertex}
         linkedVertexJoint={linkedVertexJoint}
         autoStraightenVertices={autoStraightenVertices}
-        onSelectWall={(wallId) => onSelectWall?.(wallId)}
-        onSelectSurface={onSelectSurface}
-        onDropTextureOnSurface={onDropTextureOnSurface}
-        onMaterializeAutoFloorZone={onMaterializeAutoFloorZone}
-        onSelectOpening={(wallId, openingId) => onSelectOpening?.(wallId, openingId)}
-        onSelectStandaloneOpening={(openingId) =>
-          onSelectStandaloneOpening?.(openingId)
-        }
-        onSelectFloorZone={onSelectFloorZone}
-        onSelectWallVertex={onSelectWallVertex}
-        onSelectFloorVertex={onSelectFloorVertex}
-        onUpdateStandaloneOpening={(openingId, patch) =>
-          onUpdateStandaloneOpening?.(openingId, patch)
-        }
-        onCommitWallsFromVertex={onCommitWallsFromVertex}
-        onCommitFloorZonesFromVertex={onCommitFloorZonesFromVertex}
+        onSelectWall={(wallId) => {
+          if (!isGuest) onSelectWall?.(wallId);
+        }}
+        onSelectSurface={isGuest ? undefined : onSelectSurface}
+        onDropTextureOnSurface={isGuest ? undefined : onDropTextureOnSurface}
+        onMaterializeAutoFloorZone={isGuest ? undefined : onMaterializeAutoFloorZone}
+        onSelectOpening={(wallId, openingId) => {
+          if (!isGuest) onSelectOpening?.(wallId, openingId);
+        }}
+        onSelectStandaloneOpening={(openingId) => {
+          if (!isGuest) onSelectStandaloneOpening?.(openingId);
+        }}
+        onSelectFloorZone={isGuest ? undefined : onSelectFloorZone}
+        onSelectWallVertex={isGuest ? undefined : onSelectWallVertex}
+        onSelectFloorVertex={isGuest ? undefined : onSelectFloorVertex}
+        onUpdateStandaloneOpening={(openingId, patch) => {
+          if (!isGuest) onUpdateStandaloneOpening?.(openingId, patch);
+        }}
+        onCommitWallsFromVertex={isGuest ? undefined : onCommitWallsFromVertex}
+        onCommitFloorZonesFromVertex={isGuest ? undefined : onCommitFloorZonesFromVertex}
         onDraggingChange={setIsDraggingObject}
-        isDrawingWalls={isDrawingWalls}
+        isDrawingWalls={!isGuest && isDrawingWalls}
         draftPoints={draftPoints}
         hoverPoint={hoverPoint}
         onHoverPointChange={(pt) => onHoverPointChange?.(pt)}
-        onFloorDrawClick={(pt) => onFloorDrawClick?.(pt)}
-        isDrawingFloorZone={isDrawingFloorZone}
+        onFloorDrawClick={(pt) => {
+          if (!isGuest) onFloorDrawClick?.(pt);
+        }}
+        isDrawingFloorZone={!isGuest && isDrawingFloorZone}
         zoneDraftPoints={zoneDraftPoints}
-        onFloorZoneDrawClick={onFloorZoneDrawClick}
-        isCalibratingPlan={isCalibratingPlan}
+        onFloorZoneDrawClick={isGuest ? undefined : onFloorZoneDrawClick}
+        isCalibratingPlan={!isGuest && isCalibratingPlan}
         calibPoints={calibPoints}
-        onCalibFloorClick={onCalibFloorClick}
+        onCalibFloorClick={isGuest ? undefined : onCalibFloorClick}
       />
 
-      {/* ПОСТОЯННИ КОТИ НА СТЕНИТЕ (С ДИРЕКТНА РЕДАКЦИЯ ПРИ КЛИК) */}
+      {/* ПОСТОЯННИ КОТИ НА СТЕНИТЕ (С ДИРЕКТНА РЕДАКЦИЯ ПРИ КЛИК САМО ЗА ЛОГНАТИ) */}
       {persistentWallDimensions.map((dim) => {
-        const isSelected = selectedWallId === dim.wallId;
-        const isEditing = editingDimWallId === dim.wallId;
+        const isSelected = !isGuest && selectedWallId === dim.wallId;
+        const isEditing = !isGuest && editingDimWallId === dim.wallId;
         return (
           <Html
             key={`wall-dim-${dim.wallId}`}
@@ -557,9 +628,14 @@ export function Viewport3D({
             ) : (
               <button
                 type="button"
-                title="Кликни за директна промяна на дължината"
+                title={
+                  isGuest
+                    ? 'Влезте в профил за редакция на размерите'
+                    : 'Кликни за директна промяна на дължината'
+                }
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (isGuest) return;
                   onSelectWall?.(dim.wallId);
                   setEditingDimWallId(dim.wallId);
                   setEditingDimValue(
@@ -580,7 +656,7 @@ export function Viewport3D({
                   borderRadius: '4px',
                   fontSize: '10.5px',
                   fontWeight: 600,
-                  cursor: 'pointer',
+                  cursor: isGuest ? 'default' : 'pointer',
                   whiteSpace: 'nowrap',
                   boxShadow: '0 2px 8px rgba(0, 0, 0, 0.35)',
                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
@@ -632,7 +708,7 @@ export function Viewport3D({
         </Html>
       ))}
 
-      {/* АКТИВНИ КОТИ ПРИ ЧЕРТАНЕ */}
+      {/* АКТИВНИ КОТИ ПРИ ЧЕРТАНЕ (БЕЗ КРИВИ ГРАДУСИ) */}
       {liveDimensionBadges.map((badge) => {
         const cm = Math.round(badge.lengthM * 100);
         return (
@@ -662,7 +738,7 @@ export function Viewport3D({
               }}
             >
               {badge.isActivePreview
-                ? `${badge.lengthM.toFixed(2)} м (${cm} см) • ${badge.angleDeg}°`
+                ? `${badge.lengthM.toFixed(2)} м (${cm} см)`
                 : formatDim(badge.lengthM)}
             </div>
           </Html>
@@ -671,6 +747,7 @@ export function Viewport3D({
 
       {sceneObjects.map((obj) => {
         const handleSelectThis = (id: string) => {
+          if (isGuest) return;
           if (!isBusyDrawingOrCalib) {
             onSelectObject(id);
             onSelectWall?.(null);
@@ -691,7 +768,7 @@ export function Viewport3D({
               textures={textures}
               walls={room.walls}
               isSelected={
-                !isBusyDrawingOrCalib && obj.instanceId === selectedInstanceId
+                !isGuest && !isBusyDrawingOrCalib && obj.instanceId === selectedInstanceId
               }
               transformTool={transformTool}
               onSelect={handleSelectThis}
@@ -711,7 +788,9 @@ export function Viewport3D({
             model={model}
             textures={textures}
             walls={room.walls}
-            isSelected={!isBusyDrawingOrCalib && obj.instanceId === selectedInstanceId}
+            isSelected={
+              !isGuest && !isBusyDrawingOrCalib && obj.instanceId === selectedInstanceId
+            }
             transformTool={transformTool}
             onSelect={handleSelectThis}
             onMaterialsDiscovered={onMaterialsDiscovered}
