@@ -288,3 +288,189 @@ export function snapFurnitureToWalls(
     guides,
   };
 }
+export interface FurnitureBoxItem {
+  instanceId: string;
+  position: [number, number, number];
+  rotationY: number;
+  widthM: number;
+  heightM: number;
+  depthM: number;
+}
+
+export interface FurnitureSnapOptions {
+  widthM: number;
+  heightM: number;
+  depthM: number;
+  /** Разстояние на привличане между мебелите (в метри, напр. 0.04 = 4 см) */
+  snapDistanceM?: number;
+}
+
+export interface FurnitureSnapResult {
+  position: [number, number, number];
+  rotationY: number;
+  snapped: boolean;
+  snappedToInstanceId?: string;
+}
+
+/**
+ * Прилепва активната мебел към съседни мебели в сцената по ляв/десен или преден/заден ръб
+ * и изравнява ориентацията и височината (Y), когато мебелите са една до друга.
+ */
+export function snapFurnitureToFurniture(
+  rawPos: [number, number, number],
+  currentRotY: number,
+  others: FurnitureBoxItem[],
+  options: FurnitureSnapOptions
+): FurnitureSnapResult {
+  const threshold = options.snapDistanceM ?? 0.04;
+  const halfW = Math.max(0.02, options.widthM / 2);
+  const halfD = Math.max(0.02, options.depthM / 2);
+
+  let x = rawPos[0];
+  let y = rawPos[1];
+  let z = rawPos[2];
+  let rotY = currentRotY;
+  let snapped = false;
+  let snappedToInstanceId: string | undefined;
+
+  let bestDist = threshold;
+
+  for (const other of others) {
+    if (!other) continue;
+
+    // Проверка дали мебелите са на сходна височина (напр. подови модули / шкафове)
+    const otherBottomY = other.position[1];
+    const otherTopY = other.position[1] + Math.max(0.05, other.heightM);
+    const myBottomY = y;
+    const myTopY = y + Math.max(0.05, options.heightM);
+    const verticalOverlap =
+      Math.min(otherTopY, myTopY) - Math.max(otherBottomY, myBottomY);
+    if (verticalOverlap < 0.05 && Math.abs(otherBottomY - myBottomY) > 0.15) {
+      continue;
+    }
+
+    const otherHalfW = Math.max(0.02, other.widthM / 2);
+    const otherHalfD = Math.max(0.02, other.depthM / 2);
+
+    // Локални оси на съседната мебел в XZ равнината
+    const rightX = Math.cos(other.rotationY);
+    const rightZ = -Math.sin(other.rotationY);
+    const fwdX = Math.sin(other.rotationY);
+    const fwdZ = Math.cos(other.rotationY);
+
+    const dx = x - other.position[0];
+    const dz = z - other.position[2];
+
+    // Проекции на активната мебел спрямо координатната система на съседната
+    const localX = dx * rightX + dz * rightZ;
+    const localZ = dx * fwdX + dz * fwdZ;
+
+    // Допустимо застъпване по перпендикулярната ос, за да се брои за съседен модул
+    const allowedDepthOverlap = halfD + otherHalfD + 0.12;
+    const allowedWidthOverlap = halfW + otherHalfW + 0.12;
+
+    // 1) Снапване отдясно или отляво на съседната мебел (по localX)
+    if (Math.abs(localZ) <= allowedDepthOverlap) {
+      const targetRightLocalX = otherHalfW + halfW; // вдясно от other
+      const distRight = Math.abs(localX - targetRightLocalX);
+      if (distRight <= bestDist) {
+        bestDist = distRight;
+        const clampedLocalZ = Math.max(
+          -(otherHalfD + halfD),
+          Math.min(otherHalfD + halfD, localZ)
+        );
+        x =
+          other.position[0] +
+          rightX * targetRightLocalX +
+          fwdX * clampedLocalZ;
+        z =
+          other.position[2] +
+          rightZ * targetRightLocalX +
+          fwdZ * clampedLocalZ;
+        y = other.position[1];
+        rotY = other.rotationY;
+        snapped = true;
+        snappedToInstanceId = other.instanceId;
+        continue;
+      }
+
+      const targetLeftLocalX = -(otherHalfW + halfW); // вляво от other
+      const distLeft = Math.abs(localX - targetLeftLocalX);
+      if (distLeft <= bestDist) {
+        bestDist = distLeft;
+        const clampedLocalZ = Math.max(
+          -(otherHalfD + halfD),
+          Math.min(otherHalfD + halfD, localZ)
+        );
+        x =
+          other.position[0] +
+          rightX * targetLeftLocalX +
+          fwdX * clampedLocalZ;
+        z =
+          other.position[2] +
+          rightZ * targetLeftLocalX +
+          fwdZ * clampedLocalZ;
+        y = other.position[1];
+        rotY = other.rotationY;
+        snapped = true;
+        snappedToInstanceId = other.instanceId;
+        continue;
+      }
+    }
+
+    // 2) Снапване отпред или отзад на съседната мебел (по localZ)
+    if (Math.abs(localX) <= allowedWidthOverlap) {
+      const targetFrontLocalZ = otherHalfD + halfD;
+      const distFront = Math.abs(localZ - targetFrontLocalZ);
+      if (distFront <= bestDist) {
+        bestDist = distFront;
+        const clampedLocalX = Math.max(
+          -(otherHalfW + halfW),
+          Math.min(otherHalfW + halfW, localX)
+        );
+        x =
+          other.position[0] +
+          rightX * clampedLocalX +
+          fwdX * targetFrontLocalZ;
+        z =
+          other.position[2] +
+          rightZ * clampedLocalX +
+          fwdZ * targetFrontLocalZ;
+        y = other.position[1];
+        rotY = other.rotationY;
+        snapped = true;
+        snappedToInstanceId = other.instanceId;
+        continue;
+      }
+
+      const targetBackLocalZ = -(otherHalfD + halfD);
+      const distBack = Math.abs(localZ - targetBackLocalZ);
+      if (distBack <= bestDist) {
+        bestDist = distBack;
+        const clampedLocalX = Math.max(
+          -(otherHalfW + halfW),
+          Math.min(otherHalfW + halfW, localX)
+        );
+        x =
+          other.position[0] +
+          rightX * clampedLocalX +
+          fwdX * targetBackLocalZ;
+        z =
+          other.position[2] +
+          rightZ * clampedLocalX +
+          fwdZ * targetBackLocalZ;
+        y = other.position[1];
+        rotY = other.rotationY;
+        snapped = true;
+        snappedToInstanceId = other.instanceId;
+      }
+    }
+  }
+
+  return {
+    position: [Number(x.toFixed(4)), Number(y.toFixed(4)), Number(z.toFixed(4))],
+    rotationY: Number(rotY.toFixed(4)),
+    snapped,
+    snappedToInstanceId,
+  };
+}

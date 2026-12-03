@@ -1385,24 +1385,24 @@ export function App() {
             <AdminWallGlbImportButton
               currentUser={currentUser}
               onStatus={showStatus}
-onWallsImported={(walls: WallSegment[], ceilingHeightM: number) => {
-  setSceneState(
-    (curr) => ({
-      ...curr,
-      room: {
-        ...curr.room,
-        walls,
-        ceilingHeightM,
-        openings: [],
-        floorZones: [],
-      },
-    }),
-    true
-  );
-  setSelectedWallId(null);
-  setSelectedFloorZoneId(null);
-  setSelectedSurfaces([]);
-}}
+              onWallsImported={(walls: WallSegment[], ceilingHeightM: number) => {
+                setSceneState(
+                  (curr) => ({
+                    ...curr,
+                    room: {
+                      ...curr.room,
+                      walls,
+                      ceilingHeightM,
+                      openings: [],
+                      floorZones: [],
+                    },
+                  }),
+                  true
+                );
+                setSelectedWallId(null);
+                setSelectedFloorZoneId(null);
+                setSelectedSurfaces([]);
+              }}
             />
           </div>
 
@@ -1589,6 +1589,7 @@ onWallsImported={(walls: WallSegment[], ceilingHeightM: number) => {
             room={room}
             viewMode={viewMode}
             overlaySettings={overlaySettings}
+            snapEnabled={snapEnabled}
             isGuest={!currentUser}
             models={models}
             textures={textures}

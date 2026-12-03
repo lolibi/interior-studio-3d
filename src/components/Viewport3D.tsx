@@ -43,6 +43,7 @@ interface Viewport3DProps {
   room: RoomConfig;
   viewMode?: ViewportCameraMode;
   overlaySettings?: ViewportOverlaySettings;
+  snapEnabled?: boolean;
   isGuest?: boolean;
   selectedWallId?: string | null;
   selectedOpeningId?: string | null;
@@ -226,6 +227,7 @@ export function Viewport3D({
   room,
   viewMode = '3d',
   overlaySettings = DEFAULT_OVERLAY_SETTINGS,
+  snapEnabled = true,
   isGuest = false,
   selectedWallId = null,
   selectedOpeningId = null,
@@ -788,6 +790,9 @@ export function Viewport3D({
             model={model}
             textures={textures}
             walls={room.walls}
+            sceneObjects={sceneObjects}
+            models={models}
+            snapEnabled={snapEnabled}
             isSelected={
               !isGuest && !isBusyDrawingOrCalib && obj.instanceId === selectedInstanceId
             }

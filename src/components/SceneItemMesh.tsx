@@ -12,7 +12,9 @@ import type {
 import type { WallSegment } from '../types/room';
 import { loadGlbFromUrl } from '../utils/gltfLoader';
 import {
+  snapFurnitureToFurniture,
   snapFurnitureToWalls,
+  type FurnitureBoxItem,
   type WallDistanceGuide,
 } from '../utils/furnitureSnap';
 import { FurnitureWallGuides } from './FurnitureWallGuides';
@@ -38,6 +40,9 @@ interface SceneItemMeshProps {
   model: CatalogModel;
   textures?: CatalogTexture[];
   walls?: WallSegment[];
+  sceneObjects?: SceneObject[];
+  models?: CatalogModel[];
+  snapEnabled?: boolean;
   isSelected: boolean;
   transformTool: TransformTool;
   onSelect: (instanceId: string) => void;
@@ -85,6 +90,9 @@ export function SceneItemMesh({
   model,
   textures = [],
   walls = [],
+  sceneObjects = [],
+  models = [],
+  snapEnabled = true,
   isSelected,
   transformTool,
   onSelect,
@@ -342,30 +350,82 @@ export function SceneItemMesh({
       );
     }
 
-    // Магнитно снапване към стените и изчисляване на дистанциите в реално време
-    if (transformTool === 'translate' && walls.length > 0) {
-      const currentHalfW = (targetW * Math.abs(groupObj.scale.x)) / 2;
-      const currentBackOffset = (targetD * Math.abs(groupObj.scale.z)) / 2;
+    if (transformTool === 'translate') {
+      const activeWidthM = targetW * Math.abs(groupObj.scale.x);
+      const activeHeightM = targetH * Math.abs(groupObj.scale.y);
+      const activeDepthM = targetD * Math.abs(groupObj.scale.z);
 
-      const snapped = snapFurnitureToWalls(
-        [groupObj.position.x, groupObj.position.y, groupObj.position.z],
-        groupObj.rotation.y,
-        walls,
-        {
-          backOffsetM: currentBackOffset,
-          halfWidthM: currentHalfW,
-          snapDistanceM: canSnapToWall ? 0.3 : 0,
+      // 1) Снапване към стени и водещи линии
+      if (walls.length > 0) {
+        const snapped = snapFurnitureToWalls(
+          [groupObj.position.x, groupObj.position.y, groupObj.position.z],
+          groupObj.rotation.y,
+          walls,
+          {
+            backOffsetM: activeDepthM / 2,
+            halfWidthM: activeWidthM / 2,
+            snapDistanceM: snapEnabled && canSnapToWall ? 0.34 : 0,
+          }
+        );
+
+        if (snapEnabled && canSnapToWall && snapped.snapped) {
+          groupObj.position.x = snapped.position[0];
+          groupObj.position.z = snapped.position[2];
+          groupObj.rotation.y = snapped.rotationY;
         }
-      );
 
-      if (canSnapToWall && snapped.snapped) {
-        groupObj.position.x = snapped.position[0];
-        groupObj.position.z = snapped.position[2];
-        groupObj.rotation.y = snapped.rotationY;
+        if (isDraggingRef.current) {
+          setWallGuides(snapped.guides);
+        }
       }
 
-      if (isDraggingRef.current) {
-        setWallGuides(snapped.guides);
+      // 2) Снапване на мебел в мебел
+      if (snapEnabled && sceneObjects.length > 0) {
+        const otherBoxes: FurnitureBoxItem[] = sceneObjects
+          .filter((o) => o.instanceId !== item.instanceId)
+          .map((o) => {
+            const m = models.find((catM) => catM.id === o.modelId);
+            const dims = m?.dimensionsCm ??
+              o.dimensionsCm ?? { width: 100, height: 100, depth: 100 };
+            return {
+              instanceId: o.instanceId,
+              position: o.position,
+              rotationY: o.rotation[1],
+              widthM: Math.max(
+                0.05,
+                ((dims.width || 100) / 100) * Math.abs(o.scale[0])
+              ),
+              heightM: Math.max(
+                0.05,
+                ((dims.height || 100) / 100) * Math.abs(o.scale[1])
+              ),
+              depthM: Math.max(
+                0.05,
+                ((dims.depth || 100) / 100) * Math.abs(o.scale[2])
+              ),
+            };
+          });
+
+        const furSnap = snapFurnitureToFurniture(
+          [groupObj.position.x, groupObj.position.y, groupObj.position.z],
+          groupObj.rotation.y,
+          otherBoxes,
+          {
+            widthM: activeWidthM,
+            heightM: activeHeightM,
+            depthM: activeDepthM,
+            snapDistanceM: 0.04,
+          }
+        );
+
+        if (furSnap.snapped) {
+          groupObj.position.set(
+            furSnap.position[0],
+            furSnap.position[1],
+            furSnap.position[2]
+          );
+          groupObj.rotation.y = furSnap.rotationY;
+        }
       }
     }
   }
@@ -416,7 +476,9 @@ export function SceneItemMesh({
 
         {isSelected && (
           <mesh position={[0, targetH / 2, 0]}>
-            <boxGeometry args={[targetW + 0.015, targetH + 0.015, targetD + 0.015]} />
+            <boxGeometry
+              args={[targetW + 0.015, targetH + 0.015, targetD + 0.015]}
+            />
             <meshBasicMaterial
               color={isLocked ? '#f59e0b' : '#38bdf8'}
               wireframe
