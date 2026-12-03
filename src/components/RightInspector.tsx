@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   CatalogModel,
   CatalogTexture,
@@ -6,7 +6,11 @@ import type {
   MaterialOverride,
   SceneObject,
 } from '../types/editor';
-import { getWallAngleDeg, getWallLengthM } from '../types/room';
+import {
+  getWallAngleDeg,
+  getWallLengthM,
+  isOpeningModelCategory,
+} from '../types/room';
 import type {
   CustomUvwSettings,
   DoorSwing,
@@ -191,6 +195,74 @@ function isSlotAllowedByModel(
   );
 }
 
+/**
+ * Поле за свободно въвеждане на числа: позволява пълно изтриване и редакция
+ * без презаписване по време на писане; прилага стойността при Enter или onBlur.
+ */
+function BufferedNumberInput({
+  value,
+  disabled,
+  step,
+  min,
+  max,
+  onCommit,
+}: {
+  value: string | number;
+  disabled?: boolean;
+  step?: number;
+  min?: number;
+  max?: number;
+  onCommit: (rawValue: string) => void;
+}) {
+  const [draft, setDraft] = useState<string>(String(value));
+  const [focused, setFocused] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  const commitDraft = () => {
+    setFocused(false);
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      setDraft(String(value));
+      return;
+    }
+    onCommit(trimmed);
+  };
+
+  return (
+    <input
+      type="number"
+      step={step}
+      min={min}
+      max={max}
+      className="input-control"
+      disabled={disabled}
+      value={draft}
+      onFocus={(e) => {
+        setFocused(true);
+        e.currentTarget.select();
+      }}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commitDraft}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          setDraft(String(value));
+          setFocused(false);
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
 export function RightInspector({
   room,
   textures,
@@ -295,6 +367,9 @@ export function RightInspector({
   const allActiveTextures = textures;
 
   const isSelectedObjectLocked = Boolean(selectedObject?.locked);
+  const selectedOpeningKind = selectedModel
+    ? isOpeningModelCategory(selectedModel.category)
+    : null;
 
   const updatePositionAxis = (axisIndex: 0 | 1 | 2, rawValue: string) => {
     if (!selectedObject || selectedObject.locked) return;
@@ -312,7 +387,7 @@ export function RightInspector({
 
   const updateRotationAxis = (axisIndex: 0 | 1 | 2, rawDeg: string) => {
     if (!selectedObject || selectedObject.locked) return;
-    const deg = parseFloat(rawDeg);
+    const deg = parseFloat(rawDeg.replace(',', '.'));
     if (Number.isNaN(deg)) return;
     const nextRot: [number, number, number] = [...selectedObject.rotation];
     nextRot[axisIndex] = (deg * Math.PI) / 180;
@@ -330,8 +405,8 @@ export function RightInspector({
     rawCm: string
   ) => {
     if (!selectedObject || selectedObject.locked || baseCm <= 0) return;
-    const targetCm = parseFloat(rawCm);
-    if (Number.isNaN(targetCm) || targetCm <= 1) return;
+    const targetCm = parseFloat(rawCm.replace(',', '.'));
+    if (Number.isNaN(targetCm) || targetCm < 2) return;
     const nextScale: [number, number, number] = [...selectedObject.scale];
     nextScale[axisIndex] = targetCm / baseCm;
     onTransformChange(
@@ -550,15 +625,13 @@ export function RightInspector({
               >
                 <div className="axis-field">
                   <span>Шир. плочка (см)</span>
-                  <input
-                    type="number"
+                  <BufferedNumberInput
                     step={5}
                     min={5}
                     max={1000}
-                    className="input-control"
                     value={activeTileW}
-                    onChange={(e) => {
-                      const v = Math.max(5, parseFloat(e.target.value) || 100);
+                    onCommit={(raw) => {
+                      const v = Math.max(5, parseFloat(raw) || 100);
                       setUvwTileW(v);
                       onApplySurfaceBatch({ uvwPatch: { tileWidthCm: v } });
                     }}
@@ -566,15 +639,13 @@ export function RightInspector({
                 </div>
                 <div className="axis-field">
                   <span>Вис. плочка (см)</span>
-                  <input
-                    type="number"
+                  <BufferedNumberInput
                     step={5}
                     min={5}
                     max={1000}
-                    className="input-control"
                     value={activeTileH}
-                    onChange={(e) => {
-                      const v = Math.max(5, parseFloat(e.target.value) || 100);
+                    onCommit={(raw) => {
+                      const v = Math.max(5, parseFloat(raw) || 100);
                       setUvwTileH(v);
                       onApplySurfaceBatch({ uvwPatch: { tileHeightCm: v } });
                     }}
@@ -588,13 +659,11 @@ export function RightInspector({
               >
                 <div className="axis-field">
                   <span>Изместване X (см)</span>
-                  <input
-                    type="number"
+                  <BufferedNumberInput
                     step={5}
-                    className="input-control"
                     value={activeOffsetX}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value) || 0;
+                    onCommit={(raw) => {
+                      const v = parseFloat(raw) || 0;
                       setUvwOffsetX(v);
                       onApplySurfaceBatch({ uvwPatch: { offsetXCm: v } });
                     }}
@@ -602,13 +671,11 @@ export function RightInspector({
                 </div>
                 <div className="axis-field">
                   <span>Изместване Y (см)</span>
-                  <input
-                    type="number"
+                  <BufferedNumberInput
                     step={5}
-                    className="input-control"
                     value={activeOffsetY}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value) || 0;
+                    onCommit={(raw) => {
+                      const v = parseFloat(raw) || 0;
                       setUvwOffsetY(v);
                       onApplySurfaceBatch({ uvwPatch: { offsetYCm: v } });
                     }}
@@ -765,6 +832,9 @@ export function RightInspector({
                   className="input-control"
                   value={wallLengthInput}
                   onChange={(e) => onWallLengthInputChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') onCommitSelectedWallChanges();
+                  }}
                 />
               </div>
               <div className="axis-field">
@@ -775,6 +845,9 @@ export function RightInspector({
                   className="input-control"
                   value={wallAngleInput}
                   onChange={(e) => onWallAngleInputChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') onCommitSelectedWallChanges();
+                  }}
                 />
               </div>
               <div className="axis-field">
@@ -785,6 +858,9 @@ export function RightInspector({
                   className="input-control"
                   value={wallThicknessInput}
                   onChange={(e) => onWallThicknessInputChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') onCommitSelectedWallChanges();
+                  }}
                 />
               </div>
             </div>
@@ -971,19 +1047,17 @@ export function RightInspector({
                   <div className="axis-grid">
                     <div className="axis-field">
                       <span>От начало (м)</span>
-                      <input
-                        type="number"
+                      <BufferedNumberInput
                         step={0.05}
-                        className="input-control"
                         value={selectedWallOpening.offsetFromStartM}
-                        onChange={(e) =>
+                        onCommit={(raw) =>
                           onUpdateOpening(
                             selectedWall.id,
                             selectedWallOpening.id,
                             {
                               offsetFromStartM: Math.max(
                                 0,
-                                parseFloat(e.target.value) || 0
+                                parseFloat(raw) || 0
                               ),
                             }
                           )
@@ -992,19 +1066,17 @@ export function RightInspector({
                     </div>
                     <div className="axis-field">
                       <span>Ширина (м)</span>
-                      <input
-                        type="number"
+                      <BufferedNumberInput
                         step={0.05}
-                        className="input-control"
                         value={selectedWallOpening.widthM}
-                        onChange={(e) =>
+                        onCommit={(raw) =>
                           onUpdateOpening(
                             selectedWall.id,
                             selectedWallOpening.id,
                             {
                               widthM: Math.max(
                                 0.3,
-                                parseFloat(e.target.value) || 0.9
+                                parseFloat(raw) || 0.9
                               ),
                             }
                           )
@@ -1013,19 +1085,17 @@ export function RightInspector({
                     </div>
                     <div className="axis-field">
                       <span>Височина (м)</span>
-                      <input
-                        type="number"
+                      <BufferedNumberInput
                         step={0.05}
-                        className="input-control"
                         value={selectedWallOpening.heightM}
-                        onChange={(e) =>
+                        onCommit={(raw) =>
                           onUpdateOpening(
                             selectedWall.id,
                             selectedWallOpening.id,
                             {
                               heightM: Math.max(
                                 0.3,
-                                parseFloat(e.target.value) || 2.05
+                                parseFloat(raw) || 2.05
                               ),
                             }
                           )
@@ -1040,19 +1110,17 @@ export function RightInspector({
                   >
                     <div className="axis-field">
                       <span>Подпрозоречен праг (м)</span>
-                      <input
-                        type="number"
+                      <BufferedNumberInput
                         step={0.05}
-                        className="input-control"
                         value={selectedWallOpening.sillHeightM}
-                        onChange={(e) =>
+                        onCommit={(raw) =>
                           onUpdateOpening(
                             selectedWall.id,
                             selectedWallOpening.id,
                             {
                               sillHeightM: Math.max(
                                 0,
-                                parseFloat(e.target.value) || 0
+                                parseFloat(raw) || 0
                               ),
                             }
                           )
@@ -1180,42 +1248,36 @@ export function RightInspector({
             <div className="axis-grid">
               <div className="axis-field">
                 <span>Ширина (м)</span>
-                <input
-                  type="number"
+                <BufferedNumberInput
                   step={0.05}
-                  className="input-control"
                   value={selectedStandaloneOpening.widthM}
-                  onChange={(e) =>
+                  onCommit={(raw) =>
                     onUpdateStandaloneOpening(selectedStandaloneOpening.id, {
-                      widthM: Math.max(0.3, parseFloat(e.target.value) || 0.9),
+                      widthM: Math.max(0.3, parseFloat(raw) || 0.9),
                     })
                   }
                 />
               </div>
               <div className="axis-field">
                 <span>Височина (м)</span>
-                <input
-                  type="number"
+                <BufferedNumberInput
                   step={0.05}
-                  className="input-control"
                   value={selectedStandaloneOpening.heightM}
-                  onChange={(e) =>
+                  onCommit={(raw) =>
                     onUpdateStandaloneOpening(selectedStandaloneOpening.id, {
-                      heightM: Math.max(0.3, parseFloat(e.target.value) || 2.05),
+                      heightM: Math.max(0.3, parseFloat(raw) || 2.05),
                     })
                   }
                 />
               </div>
               <div className="axis-field">
                 <span>Завъртане (°)</span>
-                <input
-                  type="number"
+                <BufferedNumberInput
                   step={5}
-                  className="input-control"
                   value={selectedStandaloneOpening.rotationDeg}
-                  onChange={(e) =>
+                  onCommit={(raw) =>
                     onUpdateStandaloneOpening(selectedStandaloneOpening.id, {
-                      rotationDeg: parseFloat(e.target.value) || 0,
+                      rotationDeg: parseFloat(raw) || 0,
                     })
                   }
                 />
@@ -1356,14 +1418,11 @@ export function RightInspector({
                       #{idx + 1}
                     </button>
 
-                    <input
-                      type="number"
+                    <BufferedNumberInput
                       step={0.05}
-                      className="input-control"
-                      style={{ padding: '2px 4px', fontSize: '11px' }}
                       value={Number(pt[0].toFixed(3))}
-                      onChange={(e) => {
-                        const nx = parseFloat(e.target.value);
+                      onCommit={(raw) => {
+                        const nx = parseFloat(raw);
                         if (!Number.isNaN(nx)) {
                           onUpdateFloorZoneVertex(selectedFloorZone.id, idx, [
                             nx,
@@ -1373,14 +1432,11 @@ export function RightInspector({
                       }}
                     />
 
-                    <input
-                      type="number"
+                    <BufferedNumberInput
                       step={0.05}
-                      className="input-control"
-                      style={{ padding: '2px 4px', fontSize: '11px' }}
                       value={Number(pt[1].toFixed(3))}
-                      onChange={(e) => {
-                        const nz = parseFloat(e.target.value);
+                      onCommit={(raw) => {
+                        const nz = parseFloat(raw);
                         if (!Number.isNaN(nz)) {
                           onUpdateFloorZoneVertex(selectedFloorZone.id, idx, [
                             pt[0],
@@ -1422,12 +1478,18 @@ export function RightInspector({
           </div>
         )}
 
-        {/* 5. ИЗБРАНА МЕБЕЛ / 3D ОБЕКТ */}
+        {/* 5. ИЗБРАНА МЕБЕЛ / ВРАТА / ПРОЗОРЕЦ / 3D ОБЕКТ */}
         {selectedObject && (
           <div
             style={{
               backgroundColor: '#0f172a',
-              border: `1px solid ${isSelectedObjectLocked ? '#f59e0b' : '#38bdf8'}`,
+              border: `1px solid ${
+                isSelectedObjectLocked
+                  ? '#f59e0b'
+                  : selectedOpeningKind
+                  ? '#a855f7'
+                  : '#38bdf8'
+              }`,
               borderRadius: '6px',
               padding: '10px',
               display: 'flex',
@@ -1446,13 +1508,22 @@ export function RightInspector({
               <span
                 className="section-label"
                 style={{
-                  color: isSelectedObjectLocked ? '#fbbf24' : '#38bdf8',
+                  color: isSelectedObjectLocked
+                    ? '#fbbf24'
+                    : selectedOpeningKind
+                    ? '#c084fc'
+                    : '#38bdf8',
                   marginBottom: 0,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
                 }}
               >
+                {selectedOpeningKind === 'door'
+                  ? '🚪 '
+                  : selectedOpeningKind === 'window'
+                  ? '🪟 '
+                  : ''}
                 {selectedObject.name || selectedModel?.name || 'Обект'}
               </span>
               <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
@@ -1490,6 +1561,24 @@ export function RightInspector({
               </div>
             </div>
 
+            {selectedOpeningKind && (
+              <div
+                style={{
+                  backgroundColor: '#1e1035',
+                  border: '1px solid #7e22ce',
+                  borderRadius: '5px',
+                  padding: '6px 8px',
+                  fontSize: '10px',
+                  color: '#e9d5ff',
+                  lineHeight: 1.4,
+                }}
+              >
+                {selectedOpeningKind === 'door'
+                  ? 'Врата с автоматичен отвор в стената (9-slice мащабиране по въртекси, каса = стена + 2.4 см).'
+                  : 'Прозорец с автоматичен отвор в стената (9-slice мащабиране по въртекси, каса = стена + 2.4 см).'}
+              </div>
+            )}
+
             {selectedObject.parametric && (
               <button
                 type="button"
@@ -1507,18 +1596,21 @@ export function RightInspector({
               <div className="axis-grid">
                 {(['X', 'Y', 'Z'] as const).map((label, idx) => (
                   <div key={label} className="axis-field">
-                    <span>{label}</span>
-                    <input
-                      type="number"
+                    <span>
+                      {label}
+                      {selectedOpeningKind === 'window' && idx === 1
+                        ? ' (праг)'
+                        : ''}
+                    </span>
+                    <BufferedNumberInput
                       step={unit === 'cm' ? 1 : 0.01}
-                      className="input-control"
                       disabled={isSelectedObjectLocked}
                       value={formatDimValue(
                         selectedObject.position[idx as 0 | 1 | 2],
                         unit
                       )}
-                      onChange={(e) =>
-                        updatePositionAxis(idx as 0 | 1 | 2, e.target.value)
+                      onCommit={(raw) =>
+                        updatePositionAxis(idx as 0 | 1 | 2, raw)
                       }
                     />
                   </div>
@@ -1532,17 +1624,15 @@ export function RightInspector({
                 {(['X', 'Y', 'Z'] as const).map((label, idx) => (
                   <div key={label} className="axis-field">
                     <span>{label}</span>
-                    <input
-                      type="number"
+                    <BufferedNumberInput
                       step={5}
-                      className="input-control"
                       disabled={isSelectedObjectLocked}
                       value={Math.round(
                         (selectedObject.rotation[idx as 0 | 1 | 2] * 180) /
                           Math.PI
                       )}
-                      onChange={(e) =>
-                        updateRotationAxis(idx as 0 | 1 | 2, e.target.value)
+                      onCommit={(raw) =>
+                        updateRotationAxis(idx as 0 | 1 | 2, raw)
                       }
                     />
                   </div>
@@ -1574,68 +1664,68 @@ export function RightInspector({
                   disabled={isSelectedObjectLocked}
                   onClick={onToggleMirrorSelected}
                 >
-                  Огледало
+                  {selectedOpeningKind === 'door'
+                    ? 'Огледало (лява/дясна)'
+                    : 'Огледало'}
                 </button>
               </div>
             </div>
 
             {selectedModel && (
               <div className="axis-field">
-                <span>Габаритни размери (см)</span>
+                <span>
+                  {selectedOpeningKind
+                    ? 'Размери на отвора и касата (см)'
+                    : 'Габаритни размери (см)'}
+                </span>
                 <div className="axis-grid">
                   <div className="axis-field">
                     <span>Шир.</span>
-                    <input
-                      type="number"
-                      className="input-control"
+                    <BufferedNumberInput
                       disabled={isSelectedObjectLocked}
                       value={Math.round(
                         selectedModel.dimensionsCm.width *
                           selectedObject.scale[0]
                       )}
-                      onChange={(e) =>
+                      onCommit={(raw) =>
                         updateDimensionCm(
                           0,
                           selectedModel.dimensionsCm.width,
-                          e.target.value
+                          raw
                         )
                       }
                     />
                   </div>
                   <div className="axis-field">
                     <span>Вис.</span>
-                    <input
-                      type="number"
-                      className="input-control"
+                    <BufferedNumberInput
                       disabled={isSelectedObjectLocked}
                       value={Math.round(
                         selectedModel.dimensionsCm.height *
                           selectedObject.scale[1]
                       )}
-                      onChange={(e) =>
+                      onCommit={(raw) =>
                         updateDimensionCm(
                           1,
                           selectedModel.dimensionsCm.height,
-                          e.target.value
+                          raw
                         )
                       }
                     />
                   </div>
                   <div className="axis-field">
-                    <span>Дълб.</span>
-                    <input
-                      type="number"
-                      className="input-control"
+                    <span>{selectedOpeningKind ? 'Каса' : 'Дълб.'}</span>
+                    <BufferedNumberInput
                       disabled={isSelectedObjectLocked}
                       value={Math.round(
                         selectedModel.dimensionsCm.depth *
                           selectedObject.scale[2]
                       )}
-                      onChange={(e) =>
+                      onCommit={(raw) =>
                         updateDimensionCm(
                           2,
                           selectedModel.dimensionsCm.depth,
-                          e.target.value
+                          raw
                         )
                       }
                     />
@@ -1656,7 +1746,7 @@ export function RightInspector({
                 }}
               >
                 <div className="section-label" style={{ marginBottom: 0 }}>
-                  Материали на мебелта ({effectiveMaterialSlots.length})
+                  Материали на обекта ({effectiveMaterialSlots.length})
                 </div>
 
                 {hasRestrictedMaterialSlots && lockedSlotsCount > 0 && (
@@ -1779,7 +1869,7 @@ export function RightInspector({
           </div>
         )}
 
-        {/* ПРАЗЕН ИНСПЕКТОР + ПЪЛЕН СПИСЪК НА ЕЛЕМЕНТИТЕ В СЦЕНАТА (ПО ЖЕЛАНИЕ) */}
+        {/* ПРАЗЕН ИНСПЕКТОР + ПЪЛЕН СПИСЪК НА ЕЛЕМЕНТИТЕ В СЦЕНАТА */}
         {!hasActiveSelection && (
           <div className="empty-state-box">
             Кликни върху стена, под, врата или мебел в 3D/2D изгледа, за да видиш и редактираш свойствата му.

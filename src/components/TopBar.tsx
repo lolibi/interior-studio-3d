@@ -284,6 +284,16 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           ⤢ Мащаб
         </button>
+        <button
+          type="button"
+          className={`btn ${activeTool === 'measure' ? 'btn-active' : ''}`}
+          onClick={() =>
+            onSelectTool(activeTool === 'measure' ? 'select' : 'measure')
+          }
+          title="Измери разстояние между две точки (стена, мебел, проход). Esc за изход."
+        >
+          📏 Измери
+        </button>
 
         <select
           className="input-control topbar-select"

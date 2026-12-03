@@ -65,6 +65,8 @@ export interface WallOpening {
   swing?: DoorSwing;
   frameColor?: string;
   modelId?: string | null;
+  /** Когато е false, изрязва само отвора в стената (3D моделът е отделен GLB обект) */
+  renderFrame?: boolean;
 }
 
 export interface StandaloneOpening {
@@ -175,6 +177,190 @@ export interface ApartmentTemplate {
   openings?: StandaloneOpening[];
   floorZones?: FloorZone[];
   updatedAt?: string;
+}
+
+export function isOpeningModelCategory(category?: string): OpeningType | null {
+  if (!category) return null;
+  const c = category.trim().toLowerCase();
+  if (c === 'doors' || c === 'door' || c === 'врати' || c === 'врата') {
+    return 'door';
+  }
+  if (
+    c === 'windows' ||
+    c === 'window' ||
+    c === 'прозорци' ||
+    c === 'прозорец' ||
+    c === 'дограма'
+  ) {
+    return 'window';
+  }
+  return null;
+}
+
+export interface WallOpeningSnapMatch {
+  snapped: boolean;
+  wallId: string;
+  wallThicknessM: number;
+  position: [number, number, number];
+  rotationY: number;
+  projFromWallStartM: number;
+}
+
+function normalizeRad(rad: number): number {
+  let r = rad % (Math.PI * 2);
+  if (r <= -Math.PI) r += Math.PI * 2;
+  if (r > Math.PI) r -= Math.PI * 2;
+  return r;
+}
+
+export function findWallSnapForOpening(
+  position: [number, number, number],
+  currentRotationY: number,
+  widthM: number,
+  walls: WallSegment[],
+  snapDistanceM = 0.45
+): WallOpeningSnapMatch | null {
+  let bestPerp = snapDistanceM;
+  let bestMatch: WallOpeningSnapMatch | null = null;
+  const halfW = Math.max(0.1, widthM) / 2;
+
+  for (const wall of walls) {
+    const dx = wall.end[0] - wall.start[0];
+    const dz = wall.end[1] - wall.start[1];
+    const len = Math.hypot(dx, dz);
+    if (len < 0.1) continue;
+
+    const ux = dx / len;
+    const uz = dz / len;
+    const vx = position[0] - wall.start[0];
+    const vz = position[2] - wall.start[1];
+
+    const rawProj = vx * ux + vz * uz;
+    if (rawProj < -0.35 || rawProj > len + 0.35) continue;
+
+    const minCenter = Math.min(len / 2, halfW);
+    const maxCenter = Math.max(len / 2, len - halfW);
+    const clampedProj = Math.max(minCenter, Math.min(maxCenter, rawProj));
+
+    const cx = wall.start[0] + ux * clampedProj;
+    const cz = wall.start[1] + uz * clampedProj;
+    const perpDist = Math.hypot(position[0] - cx, position[2] - cz);
+
+    if (perpDist <= bestPerp) {
+      bestPerp = perpDist;
+
+      // В Three.js въртенето около Y е -atan2(dz, dx) за подравняване на локалната ос X по стената
+      const wallYawA = normalizeRad(-Math.atan2(dz, dx));
+      const wallYawB = normalizeRad(wallYawA + Math.PI);
+      const curYaw = normalizeRad(currentRotationY);
+
+      const diffA = Math.abs(normalizeRad(curYaw - wallYawA));
+      const diffB = Math.abs(normalizeRad(curYaw - wallYawB));
+      const alignedYaw = diffB < diffA ? wallYawB : wallYawA;
+
+      bestMatch = {
+        snapped: true,
+        wallId: wall.id,
+        wallThicknessM: Math.max(0.05, wall.thicknessM || 0.15),
+        position: [
+          Number(cx.toFixed(4)),
+          position[1],
+          Number(cz.toFixed(4)),
+        ],
+        rotationY: Number(alignedYaw.toFixed(4)),
+        projFromWallStartM: clampedProj,
+      };
+    }
+  }
+
+  return bestMatch;
+}
+
+export interface SceneOpeningSource {
+  instanceId: string;
+  modelId: string;
+  category?: string;
+  position: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+  dimensionsCm?: { width: number; height: number; depth: number };
+}
+
+export interface ModelDimensionsSource {
+  id: string;
+  category?: string;
+  dimensionsCm?: { width: number; height: number; depth: number };
+}
+
+export function getEffectiveWallOpenings(
+  wall: WallSegment,
+  allWalls: WallSegment[],
+  sceneObjects: SceneOpeningSource[],
+  models: ModelDimensionsSource[]
+): WallOpening[] {
+  const manualOpenings: WallOpening[] = (wall.openings ?? []).map((op) => ({
+    ...op,
+    renderFrame: op.renderFrame ?? true,
+  }));
+
+  const dx = wall.end[0] - wall.start[0];
+  const dz = wall.end[1] - wall.start[1];
+  const wallLen = Math.hypot(dx, dz);
+  if (wallLen < 0.05) return manualOpenings;
+
+  const { startExt } = getWallJointExtensions(wall, allWalls);
+  const dynamicOpenings: WallOpening[] = [];
+
+  for (const obj of sceneObjects) {
+    const model = models.find((m) => m.id === obj.modelId);
+    const openingType = isOpeningModelCategory(obj.category ?? model?.category);
+    if (!openingType) continue;
+
+    const dims = obj.dimensionsCm ?? model?.dimensionsCm ?? {
+      width: 90,
+      height: openingType === 'door' ? 205 : 135,
+      depth: 15,
+    };
+
+    const widthM = Math.max(
+      0.2,
+      ((dims.width || 90) / 100) * Math.abs(obj.scale[0] || 1)
+    );
+    const heightM = Math.max(
+      0.2,
+      ((dims.height || 205) / 100) * Math.abs(obj.scale[1] || 1)
+    );
+
+    const match = findWallSnapForOpening(
+      obj.position,
+      obj.rotation[1] || 0,
+      widthM,
+      allWalls,
+      0.18
+    );
+    if (!match || match.wallId !== wall.id) continue;
+
+    const offsetFromStartM = Math.max(
+      0,
+      match.projFromWallStartM + startExt - widthM / 2
+    );
+    const sillHeightM =
+      openingType === 'door' ? Math.max(0, obj.position[1]) : Math.max(0, obj.position[1]);
+
+    dynamicOpenings.push({
+      id: `glb-op-${obj.instanceId}`,
+      type: openingType,
+      offsetFromStartM: Number(offsetFromStartM.toFixed(4)),
+      widthM: Number(widthM.toFixed(4)),
+      heightM: Number(heightM.toFixed(4)),
+      sillHeightM: Number(sillHeightM.toFixed(4)),
+      swing: openingType === 'door' ? 'left-in' : undefined,
+      modelId: obj.modelId,
+      renderFrame: false,
+    });
+  }
+
+  return [...manualOpenings, ...dynamicOpenings];
 }
 
 export function getWallLengthM(wall: WallSegment): number {

@@ -1,4 +1,4 @@
-export type EditorTool = 'select' | 'move' | 'rotate' | 'scale';
+export type EditorTool = 'select' | 'move' | 'rotate' | 'scale' | 'measure';
 export type TransformTool = 'translate' | 'rotate' | 'scale';
 export type PlacementMode = 'free' | 'wall' | 'grid';
 export type ScaleMode = 'fixed' | 'constrained' | 'free';

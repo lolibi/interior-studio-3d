@@ -39,11 +39,19 @@ import type { DiscoveredMaterialSlot } from './SceneItemMesh';
 
 export type ViewportCameraMode = '3d' | 'top';
 
+export interface MeasurementRecord {
+  id: string;
+  start: [number, number];
+  end: [number, number];
+  distanceM: number;
+}
+
 interface Viewport3DProps {
   room: RoomConfig;
   viewMode?: ViewportCameraMode;
   overlaySettings?: ViewportOverlaySettings;
   snapEnabled?: boolean;
+  isMeasuring?: boolean;
   isGuest?: boolean;
   selectedWallId?: string | null;
   selectedOpeningId?: string | null;
@@ -113,6 +121,11 @@ interface SegmentDimensionBadge {
   isActivePreview: boolean;
 }
 
+interface MeasureSnapResult {
+  point: [number, number];
+  snappedTo: 'wall' | 'furniture' | 'corner' | 'grid';
+}
+
 function computePolygonAreaM2(pts: [number, number][]): number {
   if (pts.length < 3) return 0;
   let sum = 0;
@@ -155,6 +168,176 @@ function computeSegmentBadge(
     position: [midX + nx * offset, yHeight, midZ + nz * offset],
     lengthM: Math.round(lengthM * 100) / 100,
     isActivePreview,
+  };
+}
+
+function closestPointOnSegment2D(
+  px: number,
+  pz: number,
+  a: [number, number],
+  b: [number, number]
+): { pt: [number, number]; dist: number } {
+  const vx = b[0] - a[0];
+  const vz = b[1] - a[1];
+  const lenSq = vx * vx + vz * vz;
+  if (lenSq < 1e-8) {
+    return { pt: [a[0], a[1]], dist: Math.hypot(px - a[0], pz - a[1]) };
+  }
+  const t = Math.max(0, Math.min(1, ((px - a[0]) * vx + (pz - a[1]) * vz) / lenSq));
+  const cx = a[0] + t * vx;
+  const cz = a[1] + t * vz;
+  return {
+    pt: [Number(cx.toFixed(3)), Number(cz.toFixed(3))],
+    dist: Math.hypot(px - cx, pz - cz),
+  };
+}
+
+function getObjectFootprintCorners(
+  obj: SceneObject,
+  models: CatalogModel[]
+): [number, number][] {
+  let widthM = 0.8;
+  let depthM = 0.8;
+
+  if (obj.parametric?.kind === 'wardrobe' && obj.parametric.wardrobe) {
+    widthM = (obj.parametric.wardrobe.widthCm || 120) / 100;
+    depthM = (obj.parametric.wardrobe.depthCm || 60) / 100;
+  } else if (obj.parametric?.kind === 'kitchen' && obj.parametric.kitchen) {
+    widthM = (obj.parametric.kitchen.widthCm || 200) / 100;
+    depthM = (obj.parametric.kitchen.depthCm || 60) / 100;
+  } else {
+    const model = models.find((m) => m.id === obj.modelId);
+    const dims = obj.dimensionsCm ?? model?.dimensionsCm;
+    if (dims) {
+      widthM = ((dims.width || 80) / 100) * Math.abs(obj.scale[0] || 1);
+      depthM = ((dims.depth || 80) / 100) * Math.abs(obj.scale[2] || 1);
+    }
+  }
+
+  const hw = widthM / 2;
+  const hd = depthM / 2;
+  const yaw = obj.rotation[1] || 0;
+  const cos = Math.cos(yaw);
+  const sin = Math.sin(yaw);
+
+  const localCorners: [number, number][] = [
+    [-hw, -hd],
+    [hw, -hd],
+    [hw, hd],
+    [-hw, hd],
+  ];
+
+  return localCorners.map(([lx, lz]) => [
+    Number((obj.position[0] + lx * cos + lz * sin).toFixed(3)),
+    Number((obj.position[2] - lx * sin + lz * cos).toFixed(3)),
+  ]);
+}
+
+function resolveMeasurementSnap(
+  rawX: number,
+  rawZ: number,
+  walls: WallSegment[],
+  sceneObjects: SceneObject[],
+  models: CatalogModel[],
+  anchorPt: [number, number] | null,
+  freeAngle: boolean
+): MeasureSnapResult {
+  const cornerTargets: [number, number][] = [];
+  const edgeSegments: Array<{
+    a: [number, number];
+    b: [number, number];
+    kind: 'wall' | 'furniture';
+  }> = [];
+
+  for (const w of walls) {
+    cornerTargets.push(w.start, w.end);
+    const dx = w.end[0] - w.start[0];
+    const dz = w.end[1] - w.start[1];
+    const len = Math.hypot(dx, dz);
+    if (len < 0.02) continue;
+    const halfT = (w.thicknessM || 0.15) / 2;
+    const nx = (-dz / len) * halfT;
+    const nz = (dx / len) * halfT;
+
+    const frontA: [number, number] = [w.start[0] + nx, w.start[1] + nz];
+    const frontB: [number, number] = [w.end[0] + nx, w.end[1] + nz];
+    const backA: [number, number] = [w.start[0] - nx, w.start[1] - nz];
+    const backB: [number, number] = [w.end[0] - nx, w.end[1] - nz];
+
+    cornerTargets.push(frontA, frontB, backA, backB);
+    edgeSegments.push(
+      { a: frontA, b: frontB, kind: 'wall' },
+      { a: backA, b: backB, kind: 'wall' },
+      { a: w.start, b: w.end, kind: 'wall' }
+    );
+  }
+
+  for (const obj of sceneObjects) {
+    const corners = getObjectFootprintCorners(obj, models);
+    for (let i = 0; i < corners.length; i++) {
+      const c1 = corners[i];
+      const c2 = corners[(i + 1) % corners.length];
+      cornerTargets.push(c1);
+      edgeSegments.push({ a: c1, b: c2, kind: 'furniture' });
+    }
+  }
+
+  // 1. Приоритет: ъгли на стени или мебели
+  let bestCornerDist = 0.14;
+  let bestCorner: [number, number] | null = null;
+  for (const c of cornerTargets) {
+    const d = Math.hypot(rawX - c[0], rawZ - c[1]);
+    if (d < bestCornerDist) {
+      bestCornerDist = d;
+      bestCorner = [Number(c[0].toFixed(3)), Number(c[1].toFixed(3))];
+    }
+  }
+  if (bestCorner) {
+    return { point: bestCorner, snappedTo: 'corner' };
+  }
+
+  // 2. Ако имаме начална точка, проверяваме дали потребителят тегли перпендикулярно (0° / 90° / 180° / -90°)
+  let candX = rawX;
+  let candZ = rawZ;
+  if (anchorPt && !freeAngle) {
+    const dx = rawX - anchorPt[0];
+    const dz = rawZ - anchorPt[1];
+    const dist = Math.hypot(dx, dz);
+    if (dist > 0.05) {
+      const deg = (Math.atan2(dz, dx) * 180) / Math.PI;
+      const orthoAngles = [0, 90, 180, -180, -90];
+      for (const targetDeg of orthoAngles) {
+        if (Math.abs(deg - targetDeg) <= 6) {
+          const rad = (targetDeg * Math.PI) / 180;
+          candX = anchorPt[0] + Math.cos(rad) * dist;
+          candZ = anchorPt[1] + Math.sin(rad) * dist;
+          break;
+        }
+      }
+    }
+  }
+
+  // 3. Прилепване към ръб на мебел или лице на стена
+  let bestEdgeDist = 0.15;
+  let bestEdge: { pt: [number, number]; kind: 'wall' | 'furniture' } | null = null;
+  for (const seg of edgeSegments) {
+    const proj = closestPointOnSegment2D(candX, candZ, seg.a, seg.b);
+    if (proj.dist < bestEdgeDist) {
+      bestEdgeDist = proj.dist;
+      bestEdge = { pt: proj.pt, kind: seg.kind };
+    }
+  }
+  if (bestEdge) {
+    return { point: bestEdge.pt, snappedTo: bestEdge.kind };
+  }
+
+  // 4. Стандартен грид през 1 см за прецизно мерене
+  return {
+    point: [
+      Number((Math.round(candX * 100) / 100).toFixed(3)),
+      Number((Math.round(candZ * 100) / 100).toFixed(3)),
+    ],
+    snappedTo: 'grid',
   };
 }
 
@@ -223,11 +406,306 @@ function FloorDropProjector({
   return null;
 }
 
+function MeasurementPlaneController({
+  isMeasuring,
+  walls,
+  sceneObjects,
+  models,
+  unit,
+  measurements,
+  onAddMeasurement,
+  onDeleteMeasurement,
+  onClearAllMeasurements,
+}: {
+  isMeasuring: boolean;
+  walls: WallSegment[];
+  sceneObjects: SceneObject[];
+  models: CatalogModel[];
+  unit: 'm' | 'cm';
+  measurements: MeasurementRecord[];
+  onAddMeasurement: (record: MeasurementRecord) => void;
+  onDeleteMeasurement: (id: string) => void;
+  onClearAllMeasurements: () => void;
+}) {
+  const { camera, gl } = useThree();
+  const [startPt, setStartPt] = useState<[number, number] | null>(null);
+  const [cursorSnap, setCursorSnap] = useState<MeasureSnapResult | null>(null);
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!isMeasuring) {
+      setStartPt(null);
+      setCursorSnap(null);
+    }
+  }, [isMeasuring]);
+
+  useEffect(() => {
+    const dom = gl.domElement;
+    if (!dom) return;
+
+    const raycaster = new THREE.Raycaster();
+    const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const hitPoint = new THREE.Vector3();
+    const ndc = new THREE.Vector2();
+
+    const getFloorSnap = (clientX: number, clientY: number, altKey: boolean) => {
+      const rect = dom.getBoundingClientRect();
+      ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(ndc, camera);
+      const hit = raycaster.ray.intersectPlane(floorPlane, hitPoint);
+      if (!hit) return null;
+      return resolveMeasurementSnap(
+        hitPoint.x,
+        hitPoint.z,
+        walls,
+        sceneObjects,
+        models,
+        startPt,
+        altKey
+      );
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!isMeasuring) return;
+      const snap = getFloorSnap(e.clientX, e.clientY, e.altKey);
+      setCursorSnap(snap);
+    };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (!isMeasuring || e.button !== 0) return;
+      pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      if (!isMeasuring || e.button !== 0 || !pointerDownPosRef.current) return;
+      const moveDist = Math.hypot(
+        e.clientX - pointerDownPosRef.current.x,
+        e.clientY - pointerDownPosRef.current.y
+      );
+      pointerDownPosRef.current = null;
+      // Ако потребителят е влачил мишката (върти камерата), не поставяме точка
+      if (moveDist > 5) return;
+
+      const snap = getFloorSnap(e.clientX, e.clientY, e.altKey);
+      if (!snap) return;
+
+      if (!startPt) {
+        setStartPt(snap.point);
+      } else {
+        const distM = Math.hypot(
+          snap.point[0] - startPt[0],
+          snap.point[1] - startPt[1]
+        );
+        if (distM >= 0.01) {
+          onAddMeasurement({
+            id: `meas-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            start: startPt,
+            end: snap.point,
+            distanceM: Number(distM.toFixed(3)),
+          });
+        }
+        setStartPt(null);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (startPt) {
+          setStartPt(null);
+        } else if (measurements.length > 0) {
+          onClearAllMeasurements();
+        }
+      }
+    };
+
+    dom.addEventListener('pointermove', handlePointerMove);
+    dom.addEventListener('pointerdown', handlePointerDown);
+    dom.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      dom.removeEventListener('pointermove', handlePointerMove);
+      dom.removeEventListener('pointerdown', handlePointerDown);
+      dom.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [
+    isMeasuring,
+    camera,
+    gl,
+    walls,
+    sceneObjects,
+    models,
+    startPt,
+    measurements.length,
+    onAddMeasurement,
+    onClearAllMeasurements,
+  ]);
+
+  const formatMeasureDistance = (meters: number) => {
+    const cm = Math.round(meters * 100);
+    if (unit === 'cm') {
+      return `${cm} см (${meters.toFixed(2)} м)`;
+    }
+    return `${meters.toFixed(2)} м (${cm} см)`;
+  };
+
+  const renderLine = (
+    p1: [number, number],
+    p2: [number, number],
+    key: string,
+    isPreview: boolean,
+    onRemove?: () => void
+  ) => {
+    const dx = p2[0] - p1[0];
+    const dz = p2[1] - p1[1];
+    const len = Math.hypot(dx, dz);
+    if (len < 0.005) return null;
+
+    const midX = (p1[0] + p2[0]) / 2;
+    const midZ = (p1[1] + p2[1]) / 2;
+    const yaw = -Math.atan2(dz, dx);
+    const lineColor = isPreview ? '#fbbf24' : '#f59e0b';
+    const yLevel = 0.04;
+
+    return (
+      <group key={key}>
+        {/* Основна измервателна линия */}
+        <mesh position={[midX, yLevel, midZ]} rotation={[0, yaw, 0]}>
+          <boxGeometry args={[len, 0.018, 0.018]} />
+          <meshBasicMaterial color={lineColor} />
+        </mesh>
+
+        {/* Начална точка и перпендикулярна засечка */}
+        <mesh position={[p1[0], yLevel + 0.005, p1[1]]} rotation={[0, yaw, 0]}>
+          <boxGeometry args={[0.016, 0.025, 0.16]} />
+          <meshBasicMaterial color={lineColor} />
+        </mesh>
+        <mesh position={[p1[0], yLevel + 0.01, p1[1]]}>
+          <sphereGeometry args={[0.045, 14, 14]} />
+          <meshBasicMaterial color={lineColor} />
+        </mesh>
+
+        {/* Крайна точка и перпендикулярна засечка */}
+        <mesh position={[p2[0], yLevel + 0.005, p2[1]]} rotation={[0, yaw, 0]}>
+          <boxGeometry args={[0.016, 0.025, 0.16]} />
+          <meshBasicMaterial color={lineColor} />
+        </mesh>
+        <mesh position={[p2[0], yLevel + 0.01, p2[1]]}>
+          <sphereGeometry args={[0.045, 14, 14]} />
+          <meshBasicMaterial color={lineColor} />
+        </mesh>
+
+        {/* Етикет с разстоянието */}
+        <Html
+          position={[midX, yLevel + 0.18, midZ]}
+          center
+          zIndexRange={[30, 0]}
+          style={{ pointerEvents: isPreview ? 'none' : 'auto' }}
+        >
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              backgroundColor: isPreview
+                ? 'rgba(180, 83, 9, 0.96)'
+                : 'rgba(15, 23, 42, 0.94)',
+              border: '1.5px solid #f59e0b',
+              color: '#fef3c7',
+              padding: '3px 8px',
+              borderRadius: '6px',
+              fontSize: '12px',
+              fontWeight: 700,
+              whiteSpace: 'nowrap',
+              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.45)',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            }}
+          >
+            <span>📏 {formatMeasureDistance(len)}</span>
+            {!isPreview && onRemove && (
+              <button
+                type="button"
+                title="Премахни това измерване"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRemove();
+                }}
+                style={{
+                  background: 'rgba(245, 158, 11, 0.2)',
+                  border: 'none',
+                  color: '#fde68a',
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                  padding: '0 5px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  lineHeight: '16px',
+                }}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        </Html>
+      </group>
+    );
+  };
+
+  return (
+    <group>
+      {/* Запазени измервания */}
+      {measurements.map((m) =>
+        renderLine(m.start, m.end, m.id, false, () => onDeleteMeasurement(m.id))
+      )}
+
+      {/* Индикатор на курсора при активна рулетка */}
+      {isMeasuring && cursorSnap && (
+        <group position={[cursorSnap.point[0], 0.05, cursorSnap.point[1]]}>
+          <mesh>
+            <sphereGeometry args={[0.055, 16, 16]} />
+            <meshBasicMaterial
+              color={
+                cursorSnap.snappedTo === 'corner'
+                  ? '#10b981'
+                  : cursorSnap.snappedTo === 'furniture' ||
+                      cursorSnap.snappedTo === 'wall'
+                    ? '#38bdf8'
+                    : '#f59e0b'
+              }
+            />
+          </mesh>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]}>
+            <ringGeometry args={[0.08, 0.12, 24]} />
+            <meshBasicMaterial color="#fbbf24" side={THREE.DoubleSide} />
+          </mesh>
+        </group>
+      )}
+
+      {/* Фиксирана първа точка в очакване на втори клик */}
+      {isMeasuring && startPt && !cursorSnap && (
+        <mesh position={[startPt[0], 0.05, startPt[1]]}>
+          <sphereGeometry args={[0.06, 16, 16]} />
+          <meshBasicMaterial color="#f59e0b" />
+        </mesh>
+      )}
+
+      {/* Жива линия между клик 1 и мишката */}
+      {isMeasuring &&
+        startPt &&
+        cursorSnap &&
+        renderLine(startPt, cursorSnap.point, 'active-measure-preview', true)}
+    </group>
+  );
+}
+
 export function Viewport3D({
   room,
   viewMode = '3d',
   overlaySettings = DEFAULT_OVERLAY_SETTINGS,
   snapEnabled = true,
+  isMeasuring = false,
   isGuest = false,
   selectedWallId = null,
   selectedOpeningId = null,
@@ -276,6 +754,7 @@ export function Viewport3D({
 }: Viewport3DProps) {
   const orbitRef = useRef<OrbitControlsImpl | null>(null);
   const [isDraggingObject, setIsDraggingObject] = useState(false);
+  const [measurements, setMeasurements] = useState<MeasurementRecord[]>([]);
 
   const [editingDimWallId, setEditingDimWallId] = useState<string | null>(null);
   const [editingDimValue, setEditingDimValue] = useState('');
@@ -283,6 +762,7 @@ export function Viewport3D({
   const isTopOrtho = viewMode === 'top';
   const isBusyDrawingOrCalib =
     isDrawingWalls || isDrawingFloorZone || isCalibratingPlan;
+  const isInteractionLocked = isBusyDrawingOrCalib || isMeasuring;
 
   const formatDim = (meters: number) => {
     if (overlaySettings.dimensionUnit === 'cm') {
@@ -432,9 +912,10 @@ export function Viewport3D({
     <Canvas
       shadows
       dpr={[1, 2]}
+      style={{ cursor: isMeasuring ? 'crosshair' : undefined }}
       onPointerMissed={() => {
         setEditingDimWallId(null);
-        if (!isBusyDrawingOrCalib) {
+        if (!isInteractionLocked) {
           onSelectObject(null);
           onSelectWall?.(null);
           onSelectStandaloneOpening?.(null);
@@ -448,6 +929,20 @@ export function Viewport3D({
       <color attach="background" args={['#0b1120']} />
 
       <FloorDropProjector onDropCatalogModel={onDropCatalogModel} />
+
+      <MeasurementPlaneController
+        isMeasuring={isMeasuring}
+        walls={room.walls}
+        sceneObjects={sceneObjects}
+        models={models}
+        unit={overlaySettings.dimensionUnit}
+        measurements={measurements}
+        onAddMeasurement={(rec) => setMeasurements((prev) => [...prev, rec])}
+        onDeleteMeasurement={(id) =>
+          setMeasurements((prev) => prev.filter((m) => m.id !== id))
+        }
+        onClearAllMeasurements={() => setMeasurements([])}
+      />
 
       {isTopOrtho ? (
         <OrthographicCamera
@@ -526,36 +1021,41 @@ export function Viewport3D({
       <RoomMesh
         room={room}
         models={models}
+        sceneObjects={sceneObjects}
         textures={textures}
         transformTool={transformTool}
         isTopView={isTopOrtho}
-        showVertexHandles={!isGuest && overlaySettings.showVertexHandles}
+        showVertexHandles={!isGuest && !isMeasuring && overlaySettings.showVertexHandles}
         show2DDoorSwings={overlaySettings.show2DDoorSwings}
-        selectedWallId={isGuest ? null : selectedWallId}
-        selectedOpeningId={isGuest ? null : selectedOpeningId}
-        selectedStandaloneOpeningId={isGuest ? null : selectedStandaloneOpeningId}
-        selectedFloorZoneId={isGuest ? null : selectedFloorZoneId}
-        selectedSurfaces={isGuest ? [] : selectedSurfaces}
+        selectedWallId={isGuest || isMeasuring ? null : selectedWallId}
+        selectedOpeningId={isGuest || isMeasuring ? null : selectedOpeningId}
+        selectedStandaloneOpeningId={
+          isGuest || isMeasuring ? null : selectedStandaloneOpeningId
+        }
+        selectedFloorZoneId={isGuest || isMeasuring ? null : selectedFloorZoneId}
+        selectedSurfaces={isGuest || isMeasuring ? [] : selectedSurfaces}
         draggedTextureId={isGuest ? null : draggedTextureId}
-        selectedWallVertex={isGuest ? null : selectedWallVertex}
-        selectedFloorVertex={isGuest ? null : selectedFloorVertex}
+        selectedWallVertex={isGuest || isMeasuring ? null : selectedWallVertex}
+        selectedFloorVertex={isGuest || isMeasuring ? null : selectedFloorVertex}
         linkedVertexJoint={linkedVertexJoint}
         autoStraightenVertices={autoStraightenVertices}
         onSelectWall={(wallId) => {
-          if (!isGuest) onSelectWall?.(wallId);
+          if (!isGuest && !isMeasuring) onSelectWall?.(wallId);
         }}
-        onSelectSurface={isGuest ? undefined : onSelectSurface}
+        onSelectSurface={isGuest || isMeasuring ? undefined : onSelectSurface}
         onDropTextureOnSurface={isGuest ? undefined : onDropTextureOnSurface}
-        onMaterializeAutoFloorZone={isGuest ? undefined : onMaterializeAutoFloorZone}
+        onMaterializeAutoFloorZone={
+          isGuest || isMeasuring ? undefined : onMaterializeAutoFloorZone
+        }
         onSelectOpening={(wallId, openingId) => {
-          if (!isGuest) onSelectOpening?.(wallId, openingId);
+          if (!isGuest && !isMeasuring) onSelectOpening?.(wallId, openingId);
         }}
         onSelectStandaloneOpening={(openingId) => {
-          if (!isGuest) onSelectStandaloneOpening?.(openingId);
+          if (!isGuest && !isMeasuring) onSelectStandaloneOpening?.(openingId);
         }}
-        onSelectFloorZone={isGuest ? undefined : onSelectFloorZone}
-        onSelectWallVertex={isGuest ? undefined : onSelectWallVertex}
-        onSelectFloorVertex={isGuest ? undefined : onSelectFloorVertex}
+        onSelectFloorZone={isGuest || isMeasuring ? undefined : onSelectFloorZone}
+        onSelectWallVertex={isGuest || isMeasuring ? undefined : onSelectWallVertex}
+        onSelectFloorVertex={isGuest || isMeasuring ? undefined : onSelectFloorVertex}
         onUpdateStandaloneOpening={(openingId, patch) => {
           if (!isGuest) onUpdateStandaloneOpening?.(openingId, patch);
         }}
@@ -637,7 +1137,7 @@ export function Viewport3D({
                 }
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (isGuest) return;
+                  if (isGuest || isMeasuring) return;
                   onSelectWall?.(dim.wallId);
                   setEditingDimWallId(dim.wallId);
                   setEditingDimValue(
@@ -658,7 +1158,7 @@ export function Viewport3D({
                   borderRadius: '4px',
                   fontSize: '10.5px',
                   fontWeight: 600,
-                  cursor: isGuest ? 'default' : 'pointer',
+                  cursor: isGuest || isMeasuring ? 'default' : 'pointer',
                   whiteSpace: 'nowrap',
                   boxShadow: '0 2px 8px rgba(0, 0, 0, 0.35)',
                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
@@ -710,7 +1210,7 @@ export function Viewport3D({
         </Html>
       ))}
 
-      {/* АКТИВНИ КОТИ ПРИ ЧЕРТАНЕ (БЕЗ КРИВИ ГРАДУСИ) */}
+      {/* АКТИВНИ КОТИ ПРИ ЧЕРТАНЕ */}
       {liveDimensionBadges.map((badge) => {
         const cm = Math.round(badge.lengthM * 100);
         return (
@@ -750,7 +1250,7 @@ export function Viewport3D({
       {sceneObjects.map((obj) => {
         const handleSelectThis = (id: string) => {
           if (isGuest) return;
-          if (!isBusyDrawingOrCalib) {
+          if (!isInteractionLocked) {
             onSelectObject(id);
             onSelectWall?.(null);
             onSelectStandaloneOpening?.(null);
@@ -770,7 +1270,7 @@ export function Viewport3D({
               textures={textures}
               walls={room.walls}
               isSelected={
-                !isGuest && !isBusyDrawingOrCalib && obj.instanceId === selectedInstanceId
+                !isGuest && !isInteractionLocked && obj.instanceId === selectedInstanceId
               }
               transformTool={transformTool}
               onSelect={handleSelectThis}
@@ -794,7 +1294,7 @@ export function Viewport3D({
             models={models}
             snapEnabled={snapEnabled}
             isSelected={
-              !isGuest && !isBusyDrawingOrCalib && obj.instanceId === selectedInstanceId
+              !isGuest && !isInteractionLocked && obj.instanceId === selectedInstanceId
             }
             transformTool={transformTool}
             onSelect={handleSelectThis}

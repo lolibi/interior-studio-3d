@@ -18,8 +18,10 @@ import {
   createDefaultRoomConfig,
   createStarterWalls,
   DEFAULT_OVERLAY_SETTINGS,
+  findWallSnapForOpening,
   getWallAngleDeg,
   getWallLengthM,
+  isOpeningModelCategory,
   isSameSurface,
 } from './types/room';
 import type {
@@ -598,6 +600,9 @@ export function App() {
         setSelectedWallVertex(null);
         setSelectedFloorVertex(null);
         setSelectedSurfaces([]);
+        if (activeTool === 'measure') {
+          setActiveTool('select');
+        }
       }
     };
 
@@ -610,8 +615,26 @@ export function App() {
     selectedObject,
     selectedWallId,
     selectedFloorZoneId,
+    activeTool,
     setSceneState,
   ]);
+
+  const handleSelectTool = useCallback(
+    (tool: EditorTool) => {
+      setActiveTool(tool);
+      if (tool === 'measure') {
+        setIsDrawingWalls(false);
+        setDraftPoints([]);
+        setIsDrawingFloorZone(false);
+        setZoneDraftPoints([]);
+        setIsCalibratingPlan(false);
+        setCalibPoints([]);
+        setHoverPoint(null);
+        showStatus('📏 Рулетка: кликни начална и крайна точка (стена, мебел или под).');
+      }
+    },
+    [showStatus]
+  );
 
   // Облачно запазване, споделяне, зареждане и изтриване
   const handleSaveCloud = async () => {
@@ -1019,7 +1042,7 @@ export function App() {
   // Добавяне на модел от каталога (при клик или при Drag & Drop върху 3D пода)
   const handleSelectCatalogModel = (
     model: CatalogModel,
-    dropPosition: [number, number, number] = [0, 0, 0]
+    dropPosition?: [number, number, number]
   ) => {
     if (!currentUser) {
       setAuthModalOpen(true);
@@ -1033,14 +1056,58 @@ export function App() {
       return;
     }
 
+    const openingKind = isOpeningModelCategory(model.category);
+    const baseW = Math.max(0.1, (model.dimensionsCm?.width || 90) / 100);
+    const baseD = Math.max(0.05, (model.dimensionsCm?.depth || 15) / 100);
+
+    let initialPos: [number, number, number] = dropPosition
+      ? [...dropPosition]
+      : [0, 0, 0];
+    let initialRot: [number, number, number] = [0, 0, 0];
+    let initialScale: [number, number, number] = [1, 1, 1];
+    let snappedToWall = false;
+
+    if (openingKind) {
+      if (openingKind === 'window' && initialPos[1] <= 0.01) {
+        initialPos[1] = 0.9;
+      } else if (openingKind === 'door') {
+        initialPos[1] = 0;
+      }
+
+      if (room.walls.length > 0) {
+        const searchRadius = dropPosition ? 1.2 : 12.0;
+        const wallMatch = findWallSnapForOpening(
+          initialPos,
+          0,
+          baseW,
+          room.walls,
+          searchRadius
+        );
+        if (wallMatch) {
+          initialPos = [
+            wallMatch.position[0],
+            initialPos[1],
+            wallMatch.position[2],
+          ];
+          initialRot = [0, wallMatch.rotationY, 0];
+          const casingScaleZ = Math.max(
+            0.2,
+            Number(((wallMatch.wallThicknessM + 0.024) / baseD).toFixed(4))
+          );
+          initialScale = [1, 1, casingScaleZ];
+          snappedToWall = true;
+        }
+      }
+    }
+
     const newObj: SceneObject = {
       instanceId: `inst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       modelId: model.id,
       name: model.name,
       category: model.category,
-      position: dropPosition,
-      rotation: [0, 0, 0],
-      scale: [1, 1, 1],
+      position: initialPos,
+      rotation: initialRot,
+      scale: initialScale,
       locked: false,
       dimensionsCm: model.dimensionsCm,
       scaleMode: model.scaleMode,
@@ -1060,7 +1127,14 @@ export function App() {
     setSelectedFloorZoneId(null);
     setSelectedSurfaces([]);
     setActiveTool('move');
-    showStatus(`Добавен модел: ${model.name}`);
+
+    if (openingKind && snappedToWall) {
+      showStatus(
+        `${openingKind === 'door' ? '🚪' : '🪟'} ${model.name} е вграден в стената (отворът е изрязан автоматично).`
+      );
+    } else {
+      showStatus(`Добавен модел: ${model.name}`);
+    }
   };
 
   // Прилагане на текстура от каталога върху избрания обект, под или стени
@@ -1254,7 +1328,7 @@ export function App() {
         currentUser={currentUser}
         systemSettings={systemSettings}
         statusMessage={statusMessage}
-        onSelectTool={setActiveTool}
+        onSelectTool={handleSelectTool}
         onSelectPlacementMode={setPlacementMode}
         onToggleSnap={() => setSnapEnabled((s) => !s)}
         onUpdateOverlaySettings={(patch) =>
@@ -1267,6 +1341,7 @@ export function App() {
             setAuthModalOpen(true);
             return;
           }
+          setActiveTool('select');
           setIsDrawingWalls((prev) => {
             const next = !prev;
             if (next) {
@@ -1286,6 +1361,7 @@ export function App() {
             setAuthModalOpen(true);
             return;
           }
+          setActiveTool('select');
           setIsDrawingFloorZone((prev) => {
             const next = !prev;
             if (next) {
@@ -1490,6 +1566,7 @@ export function App() {
                   className={`btn ${isCalibratingPlan ? 'btn-active' : ''}`}
                   style={{ fontSize: '11px', padding: '4px 8px' }}
                   onClick={() => {
+                    setActiveTool('select');
                     setIsCalibratingPlan((p) => !p);
                     setCalibPoints([]);
                     setViewMode('top');
@@ -1571,7 +1648,7 @@ export function App() {
               setEditingParametricObj(null);
               setParametricModalOpen(true);
             }}
-            onSelectModel={(model) => handleSelectCatalogModel(model, [0, 0, 0])}
+            onSelectModel={(model) => handleSelectCatalogModel(model)}
             onApplyTextureToSelected={(tex) =>
               handleApplyTextureFromCatalog('selected', tex)
             }
@@ -1590,6 +1667,7 @@ export function App() {
             viewMode={viewMode}
             overlaySettings={overlaySettings}
             snapEnabled={snapEnabled}
+            isMeasuring={activeTool === 'measure'}
             isGuest={!currentUser}
             models={models}
             textures={textures}

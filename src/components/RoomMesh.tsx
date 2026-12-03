@@ -5,10 +5,12 @@ import { TransformControls } from '@react-three/drei';
 import type {
   CatalogModel,
   CatalogTexture,
+  SceneObject,
   TransformTool,
 } from '../types/editor';
 import {
   findClosedRoomPolygons,
+  getEffectiveWallOpenings,
   getWallEndCapColors,
   getWallJointExtensions,
   isSameSurface,
@@ -29,6 +31,7 @@ import type {
 export interface RoomMeshProps {
   room: RoomConfig;
   models?: CatalogModel[];
+  sceneObjects?: SceneObject[];
   textures: CatalogTexture[];
   transformTool?: TransformTool;
   isTopView?: boolean;
@@ -217,7 +220,6 @@ function computeWallDrawCursorPoint(
   draftPoints: [number, number][],
   freeAngle = false
 ): SnapResult {
-  // Първо проверяваме дали курсорът е директно върху съществуващ ъгъл/край на стена
   const directSnap = snapPointDetailed(rawX, rawZ, walls, draftPoints);
   if (directSnap.snapKind === 'endpoint') {
     return directSnap;
@@ -234,20 +236,16 @@ function computeWallDrawCursorPoint(
     return { point: anchorPt, snapKind: 'grid' };
   }
 
-  // Заключване на ъгъла през 15 градуса
   const rawDeg = (Math.atan2(dz, dx) * 180) / Math.PI;
   const snappedDeg = Math.round(rawDeg / 15) * 15;
   const rad = (snappedDeg * Math.PI) / 180;
   const dirX = Math.cos(rad);
   const dirZ = Math.sin(rad);
 
-  // Закръгляне на дължината през 5 см (0.05 м)
   const snappedLen = Math.max(0.05, Math.round(rawLen / 0.05) * 0.05);
   let candX = Number((anchorPt[0] + dirX * snappedLen).toFixed(3));
   let candZ = Number((anchorPt[1] + dirZ * snappedLen).toFixed(3));
 
-  // Проверяваме дали по този 15°-ов лъч попадаме точно на нивото (X или Z) на съществуващ ъгъл
-  // или близо до съществуващ край на стена, за да се затварят стаите перфектно
   const allTargets: [number, number][] = [...draftPoints];
   for (const w of walls) {
     allTargets.push(w.start, w.end);
@@ -263,17 +261,14 @@ function computeWallDrawCursorPoint(
         snapKind: 'endpoint',
       };
     }
-    // Ако лъчът е хоризонтален (0° / 180°), подравняваме X към съществуващ ъгъл
     if (Math.abs(dirZ) < 1e-4 && Math.abs(candX - target[0]) < 0.12) {
       candX = Number(target[0].toFixed(3));
     }
-    // Ако лъчът е вертикален (90° / -90°), подравняваме Z към съществуващ ъгъл
     if (Math.abs(dirX) < 1e-4 && Math.abs(candZ - target[1]) < 0.12) {
       candZ = Number(target[1].toFixed(3));
     }
   }
 
-  // Проверяваме дали лъчът пресича съществуваща стена близо до курсора (Т-връзка под точен 15° ъгъл)
   for (const w of walls) {
     const proj = projectPointOnSegment(candX, candZ, w.start, w.end);
     if (proj.dist < 0.12) {
@@ -655,6 +650,8 @@ function WallOpeningFrame({
 interface WallSegmentItemProps {
   wall: WallSegment;
   allWalls: WallSegment[];
+  sceneObjects?: SceneObject[];
+  models?: CatalogModel[];
   ceilingHeightM: number;
   textures: CatalogTexture[];
   isTopView: boolean;
@@ -680,6 +677,8 @@ interface WallSegmentItemProps {
 function WallSegmentItem({
   wall,
   allWalls,
+  sceneObjects = [],
+  models = [],
   ceilingHeightM,
   textures,
   isTopView,
@@ -778,14 +777,19 @@ function WallSegmentItem({
     uvw: wall.endUvw,
   });
 
+  const effectiveOpenings = useMemo(
+    () => getEffectiveWallOpenings(wall, allWalls, sceneObjects, models),
+    [wall, allWalls, sceneObjects, models]
+  );
+
   const pieces = useMemo(
     () =>
       buildWallPieces(
         renderedLength,
         wallHeight,
-        isTopView ? [] : wall.openings ?? []
+        isTopView ? [] : effectiveOpenings
       ),
-    [renderedLength, wallHeight, isTopView, wall.openings]
+    [renderedLength, wallHeight, isTopView, effectiveOpenings]
   );
 
   const isSideSelected = (side: WallSide) =>
@@ -914,39 +918,45 @@ function WallSegmentItem({
           </mesh>
         ))}
 
-        {/* По време на чертаене крием невидимите плоскости за селекция на стени, за да може мишката свободно да прихваща ъглите и пода */}
+        {/* По време на чертаене крием невидимите плоскости за селекция на стени */}
         {!isInteractiveFloorMode && (
           <>
-            {/* Front (+Z) */}
-            <mesh
-              position={[0, wallHeight / 2, thickness / 2 + 0.004]}
-              onClick={(e) => handleFaceClick('front', e)}
-              onPointerOver={(e) => {
-                e.stopPropagation();
-                setHoveredSide('front');
-              }}
-              onPointerOut={() => setHoveredSide(null)}
-              onPointerUp={(e) => handleFacePointerUp('front', e)}
-            >
-              <planeGeometry args={[renderedLength, wallHeight]} />
-              <meshBasicMaterial transparent opacity={0} depthWrite={false} />
-            </mesh>
+            {/* Front (+Z) — по изрязаните парчета, за да не блокира клика върху врати/прозорци */}
+            {pieces.map((p) => (
+              <mesh
+                key={`hit-front-${p.key}`}
+                position={[p.xCenter, p.yCenter, thickness / 2 + 0.004]}
+                onClick={(e) => handleFaceClick('front', e)}
+                onPointerOver={(e) => {
+                  e.stopPropagation();
+                  setHoveredSide('front');
+                }}
+                onPointerOut={() => setHoveredSide(null)}
+                onPointerUp={(e) => handleFacePointerUp('front', e)}
+              >
+                <planeGeometry args={[p.width, p.height]} />
+                <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+              </mesh>
+            ))}
 
-            {/* Back (-Z) */}
-            <mesh
-              position={[0, wallHeight / 2, -thickness / 2 - 0.004]}
-              rotation={[0, Math.PI, 0]}
-              onClick={(e) => handleFaceClick('back', e)}
-              onPointerOver={(e) => {
-                e.stopPropagation();
-                setHoveredSide('back');
-              }}
-              onPointerOut={() => setHoveredSide(null)}
-              onPointerUp={(e) => handleFacePointerUp('back', e)}
-            >
-              <planeGeometry args={[renderedLength, wallHeight]} />
-              <meshBasicMaterial transparent opacity={0} depthWrite={false} />
-            </mesh>
+            {/* Back (-Z) — по изрязаните парчета */}
+            {pieces.map((p) => (
+              <mesh
+                key={`hit-back-${p.key}`}
+                position={[p.xCenter, p.yCenter, -thickness / 2 - 0.004]}
+                rotation={[0, Math.PI, 0]}
+                onClick={(e) => handleFaceClick('back', e)}
+                onPointerOver={(e) => {
+                  e.stopPropagation();
+                  setHoveredSide('back');
+                }}
+                onPointerOut={() => setHoveredSide(null)}
+                onPointerUp={(e) => handleFacePointerUp('back', e)}
+              >
+                <planeGeometry args={[p.width, p.height]} />
+                <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+              </mesh>
+            ))}
 
             {/* End (+X) */}
             <mesh
@@ -983,18 +993,20 @@ function WallSegmentItem({
         )}
 
         {!isTopView &&
-          (wall.openings ?? []).map((op) => (
-            <WallOpeningFrame
-              key={op.id}
-              opening={op}
-              totalWallLength={renderedLength}
-              wallThickness={thickness}
-              isSelected={!isInteractiveFloorMode && selectedOpeningId === op.id}
-              onSelect={() => {
-                if (!isInteractiveFloorMode) onSelectOpening(wall.id, op.id);
-              }}
-            />
-          ))}
+          effectiveOpenings
+            .filter((op) => op.renderFrame !== false)
+            .map((op) => (
+              <WallOpeningFrame
+                key={op.id}
+                opening={op}
+                totalWallLength={renderedLength}
+                wallThickness={thickness}
+                isSelected={!isInteractiveFloorMode && selectedOpeningId === op.id}
+                onSelect={() => {
+                  if (!isInteractiveFloorMode) onSelectOpening(wall.id, op.id);
+                }}
+              />
+            ))}
       </group>
 
       {!isInteractiveFloorMode &&
@@ -1473,6 +1485,8 @@ function FloorplanUnderlayPlane({
 
 export function RoomMesh({
   room,
+  models = [],
+  sceneObjects = [],
   textures,
   isTopView = false,
   showVertexHandles = true,
@@ -1870,7 +1884,7 @@ export function RoomMesh({
         <meshStandardMaterial color="#1e293b" roughness={0.95} metalness={0.02} />
       </mesh>
 
-      {/* По време на чертаене показваме меки индикатори върху всички съществуващи краища на стени, за да се вижда ясно откъде може да се започне или затвори */}
+      {/* По време на чертаене показваме меки индикатори върху всички съществуващи краища на стени */}
       {isInteractiveFloorMode &&
         activeWalls.map((w) => (
           <group key={`snap-anchors-${w.id}`}>
@@ -2000,6 +2014,8 @@ export function RoomMesh({
           key={wall.id}
           wall={wall}
           allWalls={activeWalls}
+          sceneObjects={sceneObjects}
+          models={models}
           ceilingHeightM={room.ceilingHeightM}
           textures={textures}
           isTopView={isTopView}
@@ -2032,14 +2048,26 @@ export function RoomMesh({
           const ux = dx / len;
           const uz = dz / len;
           const wallYaw = -Math.atan2(dz, dx);
+          const { startExt } = getWallJointExtensions(w, activeWalls);
 
-          return (w.openings ?? [])
+          return getEffectiveWallOpenings(w, activeWalls, sceneObjects, models)
             .filter((op) => op.type === 'door')
             .map((op) => {
-              const swing = op.swing ?? 'left-in';
+              let swing = op.swing ?? 'left-in';
+              if (op.id.startsWith('glb-op-')) {
+                const instId = op.id.slice('glb-op-'.length);
+                const sceneObj = sceneObjects.find(
+                  (o) => o.instanceId === instId
+                );
+                if (sceneObj?.mirrored) {
+                  swing = 'right-in';
+                }
+              }
+
               const isRight = swing.startsWith('right');
               const isOut = swing.endsWith('out');
-              const hingeDist = op.offsetFromStartM + (isRight ? op.widthM : 0);
+              const baseOffset = op.offsetFromStartM - startExt;
+              const hingeDist = baseOffset + (isRight ? op.widthM : 0);
               const hx = w.start[0] + ux * hingeDist;
               const hz = w.start[1] + uz * hingeDist;
 

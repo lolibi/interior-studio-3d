@@ -9,7 +9,12 @@ import type {
   SceneObject,
   TransformTool,
 } from '../types/editor';
-import type { WallSegment } from '../types/room';
+import {
+  findWallSnapForOpening,
+  isOpeningModelCategory,
+  type OpeningType,
+  type WallSegment,
+} from '../types/room';
 import { loadGlbFromUrl } from '../utils/gltfLoader';
 import {
   snapFurnitureToFurniture,
@@ -30,6 +35,11 @@ interface OriginalMaterialBackup {
   map: THREE.Texture | null;
   roughness: number;
   metalness: number;
+}
+
+interface BakedMeshVertexBackup {
+  mesh: THREE.Mesh;
+  basePositions: Float32Array;
 }
 
 type MaterialSlotMap = Map<string, THREE.MeshStandardMaterial[]>;
@@ -85,6 +95,102 @@ function getOrLoadItemTexture(url: string): Promise<THREE.Texture | null> {
   });
 }
 
+function map9SliceAxis(
+  val: number,
+  minOrig: number,
+  maxOrig: number,
+  minTarget: number,
+  maxTarget: number,
+  marginLow: number,
+  marginHigh: number
+): number {
+  const origSpan = maxOrig - minOrig;
+  const targetSpan = maxTarget - minTarget;
+  if (origSpan < 1e-5) return minTarget;
+
+  const effLow = Math.min(marginLow, origSpan * 0.45, targetSpan * 0.45);
+  const effHigh = Math.min(marginHigh, origSpan * 0.45, targetSpan * 0.45);
+
+  const lowCutOrig = minOrig + effLow;
+  const highCutOrig = maxOrig - effHigh;
+
+  if (val <= lowCutOrig) {
+    return minTarget + (val - minOrig);
+  }
+  if (val >= highCutOrig) {
+    return maxTarget - (maxOrig - val);
+  }
+
+  const innerOrig = Math.max(1e-5, highCutOrig - lowCutOrig);
+  const innerTarget = Math.max(0, maxTarget - effHigh - (minTarget + effLow));
+  const t = (val - lowCutOrig) / innerOrig;
+  return minTarget + effLow + t * innerTarget;
+}
+
+function apply9SliceToOpeningMeshes(
+  backups: BakedMeshVertexBackup[],
+  baseW: number,
+  baseH: number,
+  baseD: number,
+  targetW: number,
+  targetH: number,
+  targetD: number,
+  openingKind: OpeningType
+) {
+  const halfBaseW = baseW / 2;
+  const halfTargetW = targetW / 2;
+  const halfBaseD = baseD / 2;
+  const halfTargetD = targetD / 2;
+
+  const marginX = Math.min(0.14, baseW * 0.25);
+  const marginYBottom =
+    openingKind === 'door' ? Math.min(0.03, baseH * 0.05) : Math.min(0.14, baseH * 0.22);
+  const marginYTop = Math.min(0.14, baseH * 0.22);
+  const marginZ = Math.min(0.035, baseD * 0.3);
+
+  for (const entry of backups) {
+    const posAttr = entry.mesh.geometry.attributes.position as THREE.BufferAttribute;
+    if (!posAttr) continue;
+    const arr = posAttr.array as Float32Array;
+    const src = entry.basePositions;
+
+    for (let i = 0; i < src.length; i += 3) {
+      arr[i] = map9SliceAxis(
+        src[i],
+        -halfBaseW,
+        halfBaseW,
+        -halfTargetW,
+        halfTargetW,
+        marginX,
+        marginX
+      );
+      arr[i + 1] = map9SliceAxis(
+        src[i + 1],
+        0,
+        baseH,
+        0,
+        targetH,
+        marginYBottom,
+        marginYTop
+      );
+      arr[i + 2] = map9SliceAxis(
+        src[i + 2],
+        -halfBaseD,
+        halfBaseD,
+        -halfTargetD,
+        halfTargetD,
+        marginZ,
+        marginZ
+      );
+    }
+
+    posAttr.needsUpdate = true;
+    entry.mesh.geometry.computeVertexNormals();
+    entry.mesh.geometry.computeBoundingBox();
+    entry.mesh.geometry.computeBoundingSphere();
+  }
+}
+
 export function SceneItemMesh({
   item,
   model,
@@ -108,8 +214,15 @@ export function SceneItemMesh({
   const isDraggingRef = useRef(false);
   const materialsByKeyRef = useRef<MaterialSlotMap>(new Map());
   const originalBackupRef = useRef<MaterialBackupMap>(new Map());
+  const bakedVerticesRef = useRef<BakedMeshVertexBackup[]>([]);
+  const openingScaleRef = useRef<[number, number, number]>([
+    Math.abs(item.scale[0] || 1),
+    Math.abs(item.scale[1] || 1),
+    Math.abs(item.scale[2] || 1),
+  ]);
 
   const isLocked = Boolean(item.locked);
+  const openingKind = isOpeningModelCategory(model.category);
   const safeDims = model.dimensionsCm ?? { width: 100, height: 100, depth: 100 };
   const targetW = Math.max(0.01, (safeDims.width || 100) / 100);
   const targetH = Math.max(0.01, (safeDims.height || 100) / 100);
@@ -125,6 +238,7 @@ export function SceneItemMesh({
       if (!model.glbUrl) {
         setLoadedScene(null);
         setLoadError(false);
+        bakedVerticesRef.current = [];
         return;
       }
 
@@ -147,8 +261,17 @@ export function SceneItemMesh({
         const matMap: MaterialSlotMap = new Map();
         const backupMap: MaterialBackupMap = new Map();
         const discoveredSlots: DiscoveredMaterialSlot[] = [];
+        const vertexBackups: BakedMeshVertexBackup[] = [];
 
         let unnamedCounter = 1;
+
+        rawScene.scale.set(scaleX, scaleY, scaleZ);
+        rawScene.position.set(
+          -center.x * scaleX,
+          -box.min.y * scaleY,
+          -center.z * scaleZ
+        );
+        rawScene.updateMatrixWorld(true);
 
         rawScene.traverse((child) => {
           const mesh = child as THREE.Mesh;
@@ -156,6 +279,21 @@ export function SceneItemMesh({
 
           mesh.castShadow = true;
           mesh.receiveShadow = true;
+
+          // За врати и прозорци записваме нормализираните въртекси в локалното пространство на обекта (Y от 0 до targetH)
+          if (openingKind && mesh.geometry) {
+            const clonedGeom = mesh.geometry.clone();
+            clonedGeom.applyMatrix4(mesh.matrixWorld);
+            mesh.geometry = clonedGeom;
+
+            const posAttr = clonedGeom.attributes.position as THREE.BufferAttribute;
+            if (posAttr) {
+              vertexBackups.push({
+                mesh,
+                basePositions: new Float32Array(posAttr.array as Float32Array),
+              });
+            }
+          }
 
           const origMats = Array.isArray(mesh.material)
             ? mesh.material
@@ -201,14 +339,34 @@ export function SceneItemMesh({
 
         materialsByKeyRef.current = matMap;
         originalBackupRef.current = backupMap;
+        bakedVerticesRef.current = vertexBackups;
 
         const wrapper = new THREE.Group();
-        rawScene.scale.set(scaleX, scaleY, scaleZ);
-        rawScene.position.set(
-          -center.x * scaleX,
-          -box.min.y * scaleY,
-          -center.z * scaleZ
-        );
+        if (openingKind) {
+          // Тъй като матриците вече са приложени директно в геометрията за 9-slice, нулираме локалните трансформации
+          rawScene.traverse((child) => {
+            child.position.set(0, 0, 0);
+            child.rotation.set(0, 0, 0);
+            child.scale.set(1, 1, 1);
+          });
+          rawScene.position.set(0, 0, 0);
+          rawScene.rotation.set(0, 0, 0);
+          rawScene.scale.set(1, 1, 1);
+
+          const sx = Math.abs(item.scale[0] || 1);
+          const sy = Math.abs(item.scale[1] || 1);
+          const sz = Math.abs(item.scale[2] || 1);
+          apply9SliceToOpeningMeshes(
+            vertexBackups,
+            targetW,
+            targetH,
+            targetD,
+            targetW * sx,
+            targetH * sy,
+            targetD * sz,
+            openingKind
+          );
+        }
 
         wrapper.add(rawScene);
         setLoadedScene(wrapper);
@@ -220,6 +378,7 @@ export function SceneItemMesh({
         if (!cancelled) {
           setLoadError(true);
           setLoadedScene(null);
+          bakedVerticesRef.current = [];
         }
       }
     }
@@ -228,7 +387,7 @@ export function SceneItemMesh({
     return () => {
       cancelled = true;
     };
-  }, [model.glbUrl, targetW, targetH, targetD]);
+  }, [model.glbUrl, targetW, targetH, targetD, openingKind]);
 
   // Прилагане на сменените цветове / PBR текстури по частите на модела
   useEffect(() => {
@@ -287,14 +446,42 @@ export function SceneItemMesh({
   useEffect(() => {
     if (!groupObj || isDraggingRef.current) return;
     const mirrorSign = item.mirrored ? -1 : 1;
+    const sx = Math.abs(item.scale[0] || 1);
+    const sy = Math.abs(item.scale[1] || 1);
+    const sz = Math.abs(item.scale[2] || 1);
+
     groupObj.position.set(item.position[0], item.position[1], item.position[2]);
     groupObj.rotation.set(item.rotation[0], item.rotation[1], item.rotation[2]);
-    groupObj.scale.set(
-      Math.abs(item.scale[0]) * mirrorSign,
-      item.scale[1],
-      item.scale[2]
-    );
-  }, [groupObj, item.position, item.rotation, item.scale, item.mirrored]);
+
+    if (openingKind) {
+      openingScaleRef.current = [sx, sy, sz];
+      groupObj.scale.set(1 * mirrorSign, 1, 1);
+      if (bakedVerticesRef.current.length > 0) {
+        apply9SliceToOpeningMeshes(
+          bakedVerticesRef.current,
+          targetW,
+          targetH,
+          targetD,
+          targetW * sx,
+          targetH * sy,
+          targetD * sz,
+          openingKind
+        );
+      }
+    } else {
+      groupObj.scale.set(sx * mirrorSign, sy, sz);
+    }
+  }, [
+    groupObj,
+    item.position,
+    item.rotation,
+    item.scale,
+    item.mirrored,
+    openingKind,
+    targetW,
+    targetH,
+    targetD,
+  ]);
 
   function clampObjectTransform() {
     if (!groupObj || isLocked) return;
@@ -304,6 +491,67 @@ export function SceneItemMesh({
       groupObj.position.y = 0;
     }
 
+    // Специална логика за ВРАТИ и ПРОЗОРЦИ (9-slice + автоматично вграждане в стена)
+    if (openingKind) {
+      if (openingKind === 'door' && transformTool === 'translate') {
+        groupObj.position.y = 0;
+      }
+
+      let [sx, sy, sz] = openingScaleRef.current;
+
+      if (transformTool === 'scale') {
+        const dragSx = Math.abs(groupObj.scale.x);
+        const dragSy = Math.abs(groupObj.scale.y);
+        const dragSz = Math.abs(groupObj.scale.z);
+
+        sx = Math.min(6, Math.max(0.25, openingScaleRef.current[0] * dragSx));
+        sy = Math.min(4, Math.max(0.25, openingScaleRef.current[1] * dragSy));
+        sz = Math.min(6, Math.max(0.25, openingScaleRef.current[2] * dragSz));
+      }
+
+      if (transformTool === 'translate' && walls.length > 0) {
+        const activeWidthM = targetW * sx;
+        const match = findWallSnapForOpening(
+          [groupObj.position.x, groupObj.position.y, groupObj.position.z],
+          groupObj.rotation.y,
+          activeWidthM,
+          walls,
+          snapEnabled ? 0.45 : 0
+        );
+
+        if (snapEnabled && match) {
+          groupObj.position.x = match.position[0];
+          groupObj.position.z = match.position[2];
+          groupObj.rotation.y = match.rotationY;
+
+          // Касата автоматично приема дебелината на стената + 2.4 см (по 1.2 см от всяка страна)
+          const targetCasingDepthM = match.wallThicknessM + 0.024;
+          sz = Math.max(0.2, targetCasingDepthM / targetD);
+        }
+      }
+
+      if (bakedVerticesRef.current.length > 0) {
+        apply9SliceToOpeningMeshes(
+          bakedVerticesRef.current,
+          targetW,
+          targetH,
+          targetD,
+          targetW * sx,
+          targetH * sy,
+          targetD * sz,
+          openingKind
+        );
+      }
+
+      // При влачене с TransformControls в режим 'scale', запазваме groupObj.scale докато трае drag-а, за да не подскача гизмото
+      if (transformTool !== 'scale' || !isDraggingRef.current) {
+        openingScaleRef.current = [sx, sy, sz];
+        groupObj.scale.set(1 * mirrorSign, 1, 1);
+      }
+      return;
+    }
+
+    // Стандартна логика за мебели и декорации
     const absSx = Math.abs(groupObj.scale.x);
 
     if (model.scaleMode === 'fixed') {
@@ -432,6 +680,78 @@ export function SceneItemMesh({
 
   function commitTransform() {
     if (!groupObj || isLocked) return;
+
+    if (openingKind) {
+      let [sx, sy, sz] = openingScaleRef.current;
+
+      if (transformTool === 'scale') {
+        sx = Math.min(
+          6,
+          Math.max(0.25, openingScaleRef.current[0] * Math.abs(groupObj.scale.x))
+        );
+        sy = Math.min(
+          4,
+          Math.max(0.25, openingScaleRef.current[1] * Math.abs(groupObj.scale.y))
+        );
+        sz = Math.min(
+          6,
+          Math.max(0.25, openingScaleRef.current[2] * Math.abs(groupObj.scale.z))
+        );
+      }
+
+      if (walls.length > 0) {
+        const match = findWallSnapForOpening(
+          [groupObj.position.x, groupObj.position.y, groupObj.position.z],
+          groupObj.rotation.y,
+          targetW * sx,
+          walls,
+          snapEnabled ? 0.45 : 0
+        );
+        if (snapEnabled && match) {
+          groupObj.position.x = match.position[0];
+          groupObj.position.z = match.position[2];
+          groupObj.rotation.y = match.rotationY;
+          sz = Math.max(0.2, (match.wallThicknessM + 0.024) / targetD);
+        }
+      }
+
+      openingScaleRef.current = [sx, sy, sz];
+      const mirrorSign = item.mirrored ? -1 : 1;
+      groupObj.scale.set(1 * mirrorSign, 1, 1);
+
+      if (bakedVerticesRef.current.length > 0) {
+        apply9SliceToOpeningMeshes(
+          bakedVerticesRef.current,
+          targetW,
+          targetH,
+          targetD,
+          targetW * sx,
+          targetH * sy,
+          targetD * sz,
+          openingKind
+        );
+      }
+
+      const nextPos: [number, number, number] = [
+        Number(groupObj.position.x.toFixed(4)),
+        Number(groupObj.position.y.toFixed(4)),
+        Number(groupObj.position.z.toFixed(4)),
+      ];
+      const nextRot: [number, number, number] = [
+        Number(groupObj.rotation.x.toFixed(4)),
+        Number(groupObj.rotation.y.toFixed(4)),
+        Number(groupObj.rotation.z.toFixed(4)),
+      ];
+      const nextScale: [number, number, number] = [
+        Number(sx.toFixed(4)),
+        Number(sy.toFixed(4)),
+        Number(sz.toFixed(4)),
+      ];
+
+      onTransformChange(item.instanceId, nextPos, nextRot, nextScale);
+      return;
+    }
+
     clampObjectTransform();
 
     const nextPos: [number, number, number] = [
@@ -458,14 +778,21 @@ export function SceneItemMesh({
     onSelect(item.instanceId);
   }
 
+  const activeBoxW =
+    targetW * (openingKind ? Math.abs(item.scale[0] || 1) : 1);
+  const activeBoxH =
+    targetH * (openingKind ? Math.abs(item.scale[1] || 1) : 1);
+  const activeBoxD =
+    targetD * (openingKind ? Math.abs(item.scale[2] || 1) : 1);
+
   return (
     <>
       <group ref={setGroupObj} onClick={handleClick}>
         {loadedScene ? (
           <primitive object={loadedScene} />
         ) : (
-          <mesh position={[0, targetH / 2, 0]} castShadow receiveShadow>
-            <boxGeometry args={[targetW, targetH, targetD]} />
+          <mesh position={[0, activeBoxH / 2, 0]} castShadow receiveShadow>
+            <boxGeometry args={[activeBoxW, activeBoxH, activeBoxD]} />
             <meshStandardMaterial
               color={loadError ? '#ef4444' : '#3b82f6'}
               roughness={0.65}
@@ -475,12 +802,18 @@ export function SceneItemMesh({
         )}
 
         {isSelected && (
-          <mesh position={[0, targetH / 2, 0]}>
+          <mesh position={[0, activeBoxH / 2, 0]}>
             <boxGeometry
-              args={[targetW + 0.015, targetH + 0.015, targetD + 0.015]}
+              args={[
+                activeBoxW + 0.015,
+                activeBoxH + 0.015,
+                activeBoxD + 0.015,
+              ]}
             />
             <meshBasicMaterial
-              color={isLocked ? '#f59e0b' : '#38bdf8'}
+              color={
+                isLocked ? '#f59e0b' : openingKind ? '#c084fc' : '#38bdf8'
+              }
               wireframe
               transparent
               opacity={0.55}
