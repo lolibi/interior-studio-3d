@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   DEFAULT_CATEGORY_LABELS,
   DEFAULT_TEXTURE_CATEGORY_LABELS,
@@ -56,6 +58,9 @@ import {
   getPlanLabel,
   getRoleLabel,
 } from '../utils/permissions';
+import { GltfUploadPreviewModal } from './GltfUploadPreviewModal';
+import type { ConvertedGlbOutput } from '../utils/gltfPreviewConverter';
+import { extractGlbDimensionsCm } from '../utils/modelBoundingBoxDimensions';
 
 type AdminSection =
   | 'dashboard'
@@ -72,6 +77,11 @@ export interface AdminPageProps {
   onRefreshCurrentUser: () => Promise<void>;
   onCatalogUpdated: () => Promise<void>;
   onExitToStudio: () => void;
+}
+
+interface DetectedGlbMaterialItem {
+  name: string;
+  colorHex: string;
 }
 
 const COLOR_PRESETS = [
@@ -120,11 +130,13 @@ const ROLE_OPTIONS: UserRole[] = ['user', 'editor', 'admin', 'super_admin'];
 const STATUS_OPTIONS: UserStatus[] = ['pending_approval', 'active', 'suspended'];
 
 const pageShellStyle: React.CSSProperties = {
-  minHeight: '100vh',
+  height: '100vh',
+  maxHeight: '100vh',
+  overflow: 'hidden',
   backgroundColor: '#020617',
   color: '#e2e8f0',
   display: 'grid',
-  gridTemplateColumns: '250px 1fr',
+  gridTemplateColumns: '250px minmax(0, 1fr)',
   fontFamily: 'inherit',
 };
 
@@ -136,16 +148,21 @@ const sidebarStyle: React.CSSProperties = {
   flexDirection: 'column',
   justifyContent: 'space-between',
   gap: '16px',
+  overflowY: 'auto',
+  height: '100%',
 };
 
 const mainAreaStyle: React.CSSProperties = {
-  padding: '20px 24px 48px',
+  padding: '20px 24px 64px',
   maxWidth: '1540px',
   width: '100%',
   margin: '0 auto',
   display: 'flex',
   flexDirection: 'column',
   gap: '18px',
+  overflowY: 'auto',
+  overflowX: 'hidden',
+  height: '100%',
 };
 
 const panelCardStyle: React.CSSProperties = {
@@ -153,6 +170,7 @@ const panelCardStyle: React.CSSProperties = {
   border: '1px solid #1e293b',
   borderRadius: '10px',
   padding: '16px',
+  flexShrink: 0,
 };
 
 const subBoxStyle: React.CSSProperties = {
@@ -223,6 +241,69 @@ function parseTagsInput(raw: string): string[] {
   );
 }
 
+function extractMaterialsFromScene(root: THREE.Object3D): DetectedGlbMaterialItem[] {
+  const map = new Map<string, DetectedGlbMaterialItem>();
+  let fallbackIndex = 1;
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    mats.forEach((mat) => {
+      if (!mat) return;
+      const label =
+        mat.name && mat.name.trim()
+          ? mat.name.trim()
+          : `Material #${fallbackIndex++}`;
+      if (map.has(label)) return;
+
+      let colorHex = '#cbd5e1';
+      const std = mat as THREE.MeshStandardMaterial;
+      if (std.color && typeof std.color.getStyle === 'function') {
+        colorHex = '#' + std.color.getHexString();
+      }
+      map.set(label, { name: label, colorHex });
+    });
+  });
+
+  return Array.from(map.values());
+}
+
+async function extractMaterialsFromGlbFile(
+  file: File
+): Promise<DetectedGlbMaterialItem[]> {
+  const buffer = await file.arrayBuffer();
+  const loader = new GLTFLoader();
+  return new Promise((resolve, reject) => {
+    loader.parse(
+      buffer,
+      '',
+      (gltf) => {
+        resolve(extractMaterialsFromScene(gltf.scene));
+      },
+      (err) => reject(err)
+    );
+  });
+}
+
+async function extractMaterialsFromGlbUrl(
+  url: string
+): Promise<DetectedGlbMaterialItem[]> {
+  const trimmed = url.trim();
+  if (!trimmed) return [];
+  const loader = new GLTFLoader();
+  return new Promise((resolve, reject) => {
+    loader.load(
+      trimmed,
+      (gltf) => {
+        resolve(extractMaterialsFromScene(gltf.scene));
+      },
+      undefined,
+      (err) => reject(err)
+    );
+  });
+}
+
 export const AdminPage: React.FC<AdminPageProps> = ({
   currentUser,
   systemSettings,
@@ -243,6 +324,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     text: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Модал за визуализация и конвертиране на .gltf + текстури преди качване
+  const [gltfPreviewModalOpen, setGltfPreviewModalOpen] = useState(false);
 
   // Динамични категории
   const [modelCategories, setModelCategories] = useState<CatalogCategoryItem[]>([]);
@@ -280,7 +364,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [mPage, setMPage] = useState(1);
   const [mPageSize, setMPageSize] = useState(24);
 
-  // Форма за 3D модел
+  // Форма за 3D модел (празни размери се попълват автоматично от модела при качване)
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [mName, setMName] = useState('');
   const [mSku, setMSku] = useState('');
@@ -289,9 +373,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [mFormMaterial, setMFormMaterial] = useState('');
   const [mFormStyle, setMFormStyle] = useState('');
   const [mFormTags, setMFormTags] = useState('');
-  const [mWidth, setMWidth] = useState('180');
-  const [mHeight, setMHeight] = useState('85');
-  const [mDepth, setMDepth] = useState('90');
+  const [detectedMaterials, setDetectedMaterials] = useState<DetectedGlbMaterialItem[]>([]);
+  const [loadingMaterials, setLoadingMaterials] = useState(false);
+  const [mChangeableSlots, setMChangeableSlots] = useState<string[]>([]);
+  const [mWidth, setMWidth] = useState('');
+  const [mHeight, setMHeight] = useState('');
+  const [mDepth, setMDepth] = useState('');
   const [mScaleMode, setMScaleMode] = useState<ScaleMode>('constrained');
   const [mGlbUrl, setMGlbUrl] = useState('');
   const [mPreviewUrl, setMPreviewUrl] = useState('');
@@ -422,6 +509,50 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       setDraftPlans(JSON.parse(JSON.stringify(systemSettings.planConfigs)));
     }
   }, [systemSettings]);
+
+  // Извличане на реалните материали от GLB URL при редакция или ръчно зададен URL
+  useEffect(() => {
+    const url = mGlbUrl.trim();
+    if (!url) {
+      setDetectedMaterials([]);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingMaterials(true);
+    extractMaterialsFromGlbUrl(url)
+      .then((items) => {
+        if (cancelled) return;
+        setDetectedMaterials((prev) => {
+          const merged = new Map<string, DetectedGlbMaterialItem>();
+          items.forEach((it) => merged.set(it.name, it));
+          mChangeableSlots.forEach((slot) => {
+            if (!merged.has(slot)) {
+              merged.set(slot, { name: slot, colorHex: '#38bdf8' });
+            }
+          });
+          return merged.size > 0 ? Array.from(merged.values()) : prev;
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDetectedMaterials((prev) => {
+            if (prev.length > 0) return prev;
+            return mChangeableSlots.map((slot) => ({
+              name: slot,
+              colorHex: '#38bdf8',
+            }));
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMaterials(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mGlbUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const modelColorOptions = useMemo(() => {
     const set = new Set<string>(COLOR_PRESETS);
@@ -666,6 +797,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     }
   };
 
+  // Отметки за разрешени за промяна материали от самия модел
+  const toggleChangeableMaterial = (materialName: string) => {
+    const clean = materialName.trim();
+    if (!clean) return;
+    setMChangeableSlots((prev) =>
+      prev.includes(clean) ? prev.filter((item) => item !== clean) : [...prev, clean]
+    );
+  };
+
   // Модели: форма и операции
   const resetModelForm = () => {
     setEditingModelId(null);
@@ -676,9 +816,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setMFormMaterial('');
     setMFormStyle('');
     setMFormTags('');
-    setMWidth('180');
-    setMHeight('85');
-    setMDepth('90');
+    setDetectedMaterials([]);
+    setMChangeableSlots([]);
+    setMWidth('');
+    setMHeight('');
+    setMDepth('');
     setMScaleMode('constrained');
     setMGlbUrl('');
     setMPreviewUrl('');
@@ -695,6 +837,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setMFormMaterial(m.material || '');
     setMFormStyle(m.style || '');
     setMFormTags((m.tags || []).join(', '));
+    const slots = Array.isArray(m.changeableMaterialSlots) ? [...m.changeableMaterialSlots] : [];
+    setMChangeableSlots(slots);
+    setDetectedMaterials(slots.map((s) => ({ name: s, colorHex: '#38bdf8' })));
     setMWidth(String(m.dimensionsCm.width));
     setMHeight(String(m.dimensionsCm.height));
     setMDepth(String(m.dimensionsCm.depth));
@@ -705,15 +850,49 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setMIsPremium(Boolean(m.isPremium));
   };
 
+  const handleConfirmConvertedGltfUpload = async (converted: ConvertedGlbOutput) => {
+    setBusy(true);
+    try {
+      const [url, mats] = await Promise.all([
+        uploadGlbFile(converted.glbFile),
+        extractMaterialsFromGlbFile(converted.glbFile).catch(() => []),
+      ]);
+      setMGlbUrl(url);
+      setDetectedMaterials(mats);
+      setMChangeableSlots([]);
+      if (!mWidth.trim()) setMWidth(String(converted.dimensionsCm.width));
+      if (!mHeight.trim()) setMHeight(String(converted.dimensionsCm.height));
+      if (!mDepth.trim()) setMDepth(String(converted.dimensionsCm.depth));
+      if (!mName.trim()) {
+        setMName(converted.glbFile.name.replace(/\.glb$/i, ''));
+      }
+      showToast(
+        'success',
+        `Конвертираният модел „${converted.glbFile.name}“ е качен (${converted.dimensionsCm.width}×${converted.dimensionsCm.height}×${converted.dimensionsCm.depth} см · ${mats.length} материала).`
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Грешка при качване на конвертирания .glb модел.'
+      );
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSaveModel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!mName.trim()) {
       showToast('error', 'Въведете име на модела.');
       return;
     }
-    const w = Math.max(1, Number(mWidth) || 100);
-    const h = Math.max(1, Number(mHeight) || 100);
-    const d = Math.max(1, Number(mDepth) || 100);
+    const w = Math.max(1, Number(mWidth) || 180);
+    const h = Math.max(1, Number(mHeight) || 85);
+    const d = Math.max(1, Number(mDepth) || 90);
+    const cleanSlots = Array.from(
+      new Set(mChangeableSlots.map((s) => s.trim()).filter(Boolean))
+    );
 
     const payload: CreateModelInput = {
       name: mName.trim(),
@@ -723,6 +902,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       material: mFormMaterial.trim() || undefined,
       style: mFormStyle.trim() || undefined,
       tags: parseTagsInput(mFormTags),
+      changeableMaterialSlots: cleanSlots,
       dimensionsCm: { width: w, height: h, depth: d },
       scaleMode: mScaleMode,
       scaleConstraints: {
@@ -1739,46 +1919,58 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
               <div style={{ ...grid3Style, marginTop: '10px' }}>
                 <div style={fieldStyle}>
-                  <label style={labelStyle}>Ширина (см)</label>
+                  <label style={labelStyle}>Ширина (см) — авто от модела при празно</label>
                   <input
                     type="number"
                     className="input-control"
                     value={mWidth}
                     onChange={(e) => setMWidth(e.target.value)}
+                    placeholder="авто (напр. 180)"
                   />
                 </div>
                 <div style={fieldStyle}>
-                  <label style={labelStyle}>Височина (см)</label>
+                  <label style={labelStyle}>Височина (см) — авто от модела при празно</label>
                   <input
                     type="number"
                     className="input-control"
                     value={mHeight}
                     onChange={(e) => setMHeight(e.target.value)}
+                    placeholder="авто (напр. 85)"
                   />
                 </div>
                 <div style={fieldStyle}>
-                  <label style={labelStyle}>Дълбочина (см)</label>
+                  <label style={labelStyle}>Дълбочина (см) — авто от модела при празно</label>
                   <input
                     type="number"
                     className="input-control"
                     value={mDepth}
                     onChange={(e) => setMDepth(e.target.value)}
+                    placeholder="авто (напр. 90)"
                   />
                 </div>
               </div>
 
               <div style={{ ...grid2Style, marginTop: '10px' }}>
                 <div style={fieldStyle}>
-                  <label style={labelStyle}>.GLB файл (URL на хостинга или качване)</label>
-                  <div style={{ display: 'flex', gap: '6px' }}>
+                  <label style={labelStyle}>.GLB / .GLTF модел (преглед, конвертиране или директно .glb)</label>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                     <input
                       type="text"
                       className="input-control"
-                      style={{ flex: 1 }}
+                      style={{ flex: 1, minWidth: '180px' }}
                       value={mGlbUrl}
                       onChange={(e) => setMGlbUrl(e.target.value)}
                       placeholder="https://studio.glb3d.com/uploads/models/..."
                     />
+                    <button
+                      type="button"
+                      className="btn btn-active"
+                      style={{ whiteSpace: 'nowrap' }}
+                      onClick={() => setGltfPreviewModalOpen(true)}
+                      disabled={busy}
+                    >
+                      🎬 GLTF + текстури (Преглед)
+                    </button>
                     <label className="btn" style={{ cursor: 'pointer', whiteSpace: 'nowrap' }}>
                       Качи .glb
                       <input
@@ -1790,9 +1982,28 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           if (!f) return;
                           setBusy(true);
                           try {
-                            const url = await uploadGlbFile(f);
+                            const [url, detectedDims, mats] = await Promise.all([
+                              uploadGlbFile(f),
+                              extractGlbDimensionsCm(f).catch(() => null),
+                              extractMaterialsFromGlbFile(f).catch(() => []),
+                            ]);
                             setMGlbUrl(url);
-                            showToast('success', 'GLB файлът е качен на хостинга.');
+                            setDetectedMaterials(mats);
+                            setMChangeableSlots([]);
+                            if (detectedDims) {
+                              if (!mWidth.trim()) setMWidth(String(detectedDims.width));
+                              if (!mHeight.trim()) setMHeight(String(detectedDims.height));
+                              if (!mDepth.trim()) setMDepth(String(detectedDims.depth));
+                            }
+                            if (!mName.trim()) {
+                              setMName(f.name.replace(/\.glb$/i, ''));
+                            }
+                            showToast(
+                              'success',
+                              detectedDims
+                                ? `GLB файлът е качен (${detectedDims.width}×${detectedDims.height}×${detectedDims.depth} см · ${mats.length} материала).`
+                                : 'GLB файлът е качен на хостинга.'
+                            );
                           } catch (err) {
                             showToast('error', err instanceof Error ? err.message : 'Грешка при качване.');
                           } finally {
@@ -1841,6 +2052,106 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     </label>
                   </div>
                 </div>
+              </div>
+
+              {/* СПИСЪК С РЕАЛНИТЕ МАТЕРИАЛИ ОТ МОДЕЛА И ОТМЕТКИ ЗА ПОТРЕБИТЕЛЯ */}
+              <div style={{ ...subBoxStyle, marginTop: '10px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    marginBottom: '8px',
+                  }}
+                >
+                  <div>
+                    <span style={{ fontSize: '12px', fontWeight: 600, color: '#e2e8f0' }}>
+                      МАТЕРИАЛИ НА МОДЕЛА ({detectedMaterials.length}) — кои може да променя потребителят
+                    </span>
+                    <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
+                      {mChangeableSlots.length === 0
+                        ? 'Без отметки = потребителят може да променя всички материали на модела.'
+                        : `Потребителят ще вижда и променя само отметнатите (${mChangeableSlots.length}).`}
+                    </div>
+                  </div>
+                  {mChangeableSlots.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ fontSize: '11px', padding: '3px 8px' }}
+                      onClick={() => setMChangeableSlots([])}
+                    >
+                      Изчисти отметките (всички разрешени)
+                    </button>
+                  )}
+                </div>
+
+                {loadingMaterials ? (
+                  <div style={{ fontSize: '12px', color: '#94a3b8', padding: '6px 0' }}>
+                    Четене на материалите от модела...
+                  </div>
+                ) : detectedMaterials.length === 0 ? (
+                  <div style={{ fontSize: '12px', color: '#94a3b8', padding: '6px 0' }}>
+                    Качете или изберете .glb / .gltf модел, за да се извлекат списъкът с материалите от него.
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                      gap: '8px',
+                    }}
+                  >
+                    {detectedMaterials.map((mat) => {
+                      const checked = mChangeableSlots.includes(mat.name);
+                      return (
+                        <label
+                          key={mat.name}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '7px 10px',
+                            borderRadius: '7px',
+                            cursor: 'pointer',
+                            backgroundColor: checked ? 'rgba(56, 189, 248, 0.14)' : '#0f172a',
+                            border: checked ? '1px solid #38bdf8' : '1px solid #1e293b',
+                            fontSize: '12px',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleChangeableMaterial(mat.name)}
+                          />
+                          <span
+                            style={{
+                              width: '14px',
+                              height: '14px',
+                              borderRadius: '3px',
+                              backgroundColor: mat.colorHex,
+                              border: '1px solid rgba(255,255,255,0.25)',
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              fontWeight: checked ? 600 : 400,
+                            }}
+                            title={mat.name}
+                          >
+                            {mat.name}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '12px', flexWrap: 'wrap', gap: '10px' }}>
@@ -1928,6 +2239,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         <td style={tdStyle}>
                           <div>{[m.color, m.material].filter(Boolean).join(' · ') || '—'}</div>
                           {m.style && <div style={{ fontSize: '11px', color: '#94a3b8' }}>{m.style}</div>}
+                          {m.changeableMaterialSlots && m.changeableMaterialSlots.length > 0 && (
+                            <div style={{ fontSize: '10.5px', color: '#38bdf8', marginTop: '2px' }}>
+                              Материали: {m.changeableMaterialSlots.join(', ')}
+                            </div>
+                          )}
                         </td>
                         <td style={tdStyle}>
                           {m.dimensionsCm.width} × {m.dimensionsCm.height} × {m.dimensionsCm.depth}
@@ -3167,6 +3483,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             </div>
           </>
         )}
+
+        <GltfUploadPreviewModal
+          isOpen={gltfPreviewModalOpen}
+          onClose={() => setGltfPreviewModalOpen(false)}
+          onConfirmUpload={handleConfirmConvertedGltfUpload}
+        />
       </main>
     </div>
   );

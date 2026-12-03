@@ -34,7 +34,7 @@ export interface SurfaceBatchPatch {
 
 interface RightInspectorProps {
   room: RoomConfig;
-  models: CatalogModel[];
+  models?: CatalogModel[];
   textures: CatalogTexture[];
   sceneObjects: SceneObject[];
   unit: DisplayUnit;
@@ -163,6 +163,32 @@ function parseDimToMeters(rawValue: string, unit: DisplayUnit): number | null {
   const num = parseFloat(rawValue.replace(',', '.'));
   if (Number.isNaN(num)) return null;
   return unit === 'cm' ? num / 100 : num;
+}
+
+function isSlotAllowedByModel(
+  slot: DiscoveredMaterialSlot,
+  allowedSlots?: string[]
+): boolean {
+  if (!allowedSlots || allowedSlots.length === 0) {
+    return true;
+  }
+  const normalizedAllowed = allowedSlots
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (normalizedAllowed.length === 0) {
+    return true;
+  }
+
+  const slotKey = slot.key.trim().toLowerCase();
+  const slotLabel = slot.label.trim().toLowerCase();
+
+  return normalizedAllowed.some(
+    (rule) =>
+      slotKey === rule ||
+      slotLabel === rule ||
+      slotLabel.includes(rule) ||
+      rule.includes(slotLabel)
+  );
 }
 
 export function RightInspector({
@@ -319,7 +345,12 @@ export function RightInspector({
   const selectedWallOpening =
     selectedWall?.openings?.find((o) => o.id === selectedOpeningId) ?? null;
 
-  const effectiveMaterialSlots: DiscoveredMaterialSlot[] = (() => {
+  const allowedModelSlots = selectedModel?.changeableMaterialSlots;
+  const hasRestrictedMaterialSlots = Boolean(
+    allowedModelSlots && allowedModelSlots.length > 0
+  );
+
+  const allMergedMaterialSlots: DiscoveredMaterialSlot[] = (() => {
     if (!selectedObject) return [];
     const map = new Map<string, DiscoveredMaterialSlot>();
 
@@ -341,6 +372,15 @@ export function RightInspector({
 
     return Array.from(map.values());
   })();
+
+  const effectiveMaterialSlots: DiscoveredMaterialSlot[] = allMergedMaterialSlots.filter(
+    (slot) => isSlotAllowedByModel(slot, allowedModelSlots)
+  );
+
+  const lockedSlotsCount = Math.max(
+    0,
+    allMergedMaterialSlots.length - effectiveMaterialSlots.length
+  );
 
   const hasActiveSelection = Boolean(
     selectedSurfaces.length > 0 ||
@@ -1605,7 +1645,7 @@ export function RightInspector({
             )}
 
             {/* МАТЕРИАЛИ ПО ЧАСТИ НА МЕБЕЛТА */}
-            {effectiveMaterialSlots.length > 0 && (
+            {(effectiveMaterialSlots.length > 0 || lockedSlotsCount > 0) && (
               <div
                 style={{
                   display: 'flex',
@@ -1618,6 +1658,16 @@ export function RightInspector({
                 <div className="section-label" style={{ marginBottom: 0 }}>
                   Материали на мебелта ({effectiveMaterialSlots.length})
                 </div>
+
+                {hasRestrictedMaterialSlots && lockedSlotsCount > 0 && (
+                  <div style={{ fontSize: '10px', color: '#94a3b8' }}>
+                    {lockedSlotsCount}{' '}
+                    {lockedSlotsCount === 1
+                      ? 'слот е фиксиран'
+                      : 'слота са фиксирани'}{' '}
+                    от каталога за този модел.
+                  </div>
+                )}
 
                 {effectiveMaterialSlots.map((slot) => {
                   const currentOverride =

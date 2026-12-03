@@ -36,6 +36,9 @@ export interface CatalogModel {
   material?: string;
   style?: string;
   tags?: string[];
+  /** Списък с материали/слотове на модела, които потребителят може да сменя.
+   * Ако е undefined или празен масив — всички материали/слотове са разрешени. */
+  changeableMaterialSlots?: string[];
   dimensionsCm: DimensionsCm;
   scaleMode: ScaleMode;
   scaleConstraints?: ScaleConstraints;
