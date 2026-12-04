@@ -376,6 +376,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [detectedMaterials, setDetectedMaterials] = useState<DetectedGlbMaterialItem[]>([]);
   const [loadingMaterials, setLoadingMaterials] = useState(false);
   const [mChangeableSlots, setMChangeableSlots] = useState<string[]>([]);
+  const [mSlotLabels, setMSlotLabels] = useState<Record<string, string>>({});
   const [mWidth, setMWidth] = useState('');
   const [mHeight, setMHeight] = useState('');
   const [mDepth, setMDepth] = useState('');
@@ -531,6 +532,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               merged.set(slot, { name: slot, colorHex: '#38bdf8' });
             }
           });
+          Object.keys(mSlotLabels).forEach((slot) => {
+            if (!merged.has(slot)) {
+              merged.set(slot, { name: slot, colorHex: '#38bdf8' });
+            }
+          });
           return merged.size > 0 ? Array.from(merged.values()) : prev;
         });
       })
@@ -538,7 +544,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         if (!cancelled) {
           setDetectedMaterials((prev) => {
             if (prev.length > 0) return prev;
-            return mChangeableSlots.map((slot) => ({
+            const keys = Array.from(
+              new Set([...mChangeableSlots, ...Object.keys(mSlotLabels)])
+            );
+            return keys.map((slot) => ({
               name: slot,
               colorHex: '#38bdf8',
             }));
@@ -806,6 +815,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     );
   };
 
+  const handleSlotLabelChange = (originalName: string, displayLabel: string) => {
+    setMSlotLabels((prev) => {
+      const next = { ...prev };
+      if (!displayLabel) {
+        delete next[originalName];
+      } else {
+        next[originalName] = displayLabel;
+      }
+      return next;
+    });
+  };
+
   // Модели: форма и операции
   const resetModelForm = () => {
     setEditingModelId(null);
@@ -818,6 +839,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setMFormTags('');
     setDetectedMaterials([]);
     setMChangeableSlots([]);
+    setMSlotLabels({});
     setMWidth('');
     setMHeight('');
     setMDepth('');
@@ -838,8 +860,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setMFormStyle(m.style || '');
     setMFormTags((m.tags || []).join(', '));
     const slots = Array.isArray(m.changeableMaterialSlots) ? [...m.changeableMaterialSlots] : [];
+    const labels = m.materialSlotLabels ? { ...m.materialSlotLabels } : {};
     setMChangeableSlots(slots);
-    setDetectedMaterials(slots.map((s) => ({ name: s, colorHex: '#38bdf8' })));
+    setMSlotLabels(labels);
+    const initialKeys = Array.from(new Set([...slots, ...Object.keys(labels)]));
+    setDetectedMaterials(initialKeys.map((s) => ({ name: s, colorHex: '#38bdf8' })));
     setMWidth(String(m.dimensionsCm.width));
     setMHeight(String(m.dimensionsCm.height));
     setMDepth(String(m.dimensionsCm.depth));
@@ -860,6 +885,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       setMGlbUrl(url);
       setDetectedMaterials(mats);
       setMChangeableSlots([]);
+      setMSlotLabels({});
       if (!mWidth.trim()) setMWidth(String(converted.dimensionsCm.width));
       if (!mHeight.trim()) setMHeight(String(converted.dimensionsCm.height));
       if (!mDepth.trim()) setMDepth(String(converted.dimensionsCm.depth));
@@ -894,6 +920,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       new Set(mChangeableSlots.map((s) => s.trim()).filter(Boolean))
     );
 
+    const cleanSlotLabels: Record<string, string> = {};
+    Object.entries(mSlotLabels).forEach(([origKey, customVal]) => {
+      const k = origKey.trim();
+      const v = customVal.trim();
+      if (k && v) {
+        cleanSlotLabels[k] = v;
+      }
+    });
+
     const payload: CreateModelInput = {
       name: mName.trim(),
       sku: mSku.trim() || undefined,
@@ -903,6 +938,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       style: mFormStyle.trim() || undefined,
       tags: parseTagsInput(mFormTags),
       changeableMaterialSlots: cleanSlots,
+      materialSlotLabels: cleanSlotLabels,
       dimensionsCm: { width: w, height: h, depth: d },
       scaleMode: mScaleMode,
       scaleConstraints: {
@@ -1990,6 +2026,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             setMGlbUrl(url);
                             setDetectedMaterials(mats);
                             setMChangeableSlots([]);
+                            setMSlotLabels({});
                             if (detectedDims) {
                               if (!mWidth.trim()) setMWidth(String(detectedDims.width));
                               if (!mHeight.trim()) setMHeight(String(detectedDims.height));
@@ -2054,7 +2091,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 </div>
               </div>
 
-              {/* СПИСЪК С РЕАЛНИТЕ МАТЕРИАЛИ ОТ МОДЕЛА И ОТМЕТКИ ЗА ПОТРЕБИТЕЛЯ */}
+              {/* СПИСЪК С РЕАЛНИТЕ МАТЕРИАЛИ ОТ МОДЕЛА, ОТМЕТКИ И БЪЛГАРСКИ ИМЕНА ЗА КЛИЕНТА */}
               <div style={{ ...subBoxStyle, marginTop: '10px' }}>
                 <div
                   style={{
@@ -2068,11 +2105,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 >
                   <div>
                     <span style={{ fontSize: '12px', fontWeight: 600, color: '#e2e8f0' }}>
-                      МАТЕРИАЛИ НА МОДЕЛА ({detectedMaterials.length}) — кои може да променя потребителят
+                      МАТЕРИАЛИ НА МОДЕЛА ({detectedMaterials.length}) — достъп и имена за клиента
                     </span>
                     <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
                       {mChangeableSlots.length === 0
-                        ? 'Без отметки = потребителят може да променя всички материали на модела.'
+                        ? 'Без отметки = потребителят може да променя всички материали. Въведете българско име за всеки материал, което да вижда клиентът.'
                         : `Потребителят ще вижда и променя само отметнатите (${mChangeableSlots.length}).`}
                     </div>
                   </div>
@@ -2100,54 +2137,73 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <div
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
                       gap: '8px',
                     }}
                   >
                     {detectedMaterials.map((mat) => {
                       const checked = mChangeableSlots.includes(mat.name);
+                      const customLabel = mSlotLabels[mat.name] || '';
                       return (
-                        <label
+                        <div
                           key={mat.name}
                           style={{
                             display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            padding: '7px 10px',
+                            flexDirection: 'column',
+                            gap: '6px',
+                            padding: '8px 10px',
                             borderRadius: '7px',
-                            cursor: 'pointer',
                             backgroundColor: checked ? 'rgba(56, 189, 248, 0.14)' : '#0f172a',
                             border: checked ? '1px solid #38bdf8' : '1px solid #1e293b',
                             fontSize: '12px',
                           }}
                         >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleChangeableMaterial(mat.name)}
-                          />
-                          <span
+                          <label
                             style={{
-                              width: '14px',
-                              height: '14px',
-                              borderRadius: '3px',
-                              backgroundColor: mat.colorHex,
-                              border: '1px solid rgba(255,255,255,0.25)',
-                              flexShrink: 0,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '8px',
+                              cursor: 'pointer',
                             }}
-                          />
-                          <span
-                            style={{
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                              fontWeight: checked ? 600 : 400,
-                            }}
-                            title={mat.name}
                           >
-                            {mat.name}
-                          </span>
-                        </label>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleChangeableMaterial(mat.name)}
+                            />
+                            <span
+                              style={{
+                                width: '14px',
+                                height: '14px',
+                                borderRadius: '3px',
+                                backgroundColor: mat.colorHex,
+                                border: '1px solid rgba(255,255,255,0.25)',
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                fontWeight: checked ? 600 : 400,
+                                color: '#94a3b8',
+                              }}
+                              title={`Оригинално име в GLB: ${mat.name}`}
+                            >
+                              GLB: <strong style={{ color: '#e2e8f0' }}>{mat.name}</strong>
+                            </span>
+                          </label>
+
+                          <input
+                            type="text"
+                            className="input-control"
+                            style={{ fontSize: '11.5px', padding: '5px 8px' }}
+                            value={customLabel}
+                            onChange={(e) => handleSlotLabelChange(mat.name, e.target.value)}
+                            placeholder={`Име за клиента (напр. Корпус, Врати...)`}
+                          />
+                        </div>
                       );
                     })}
                   </div>
@@ -2203,83 +2259,96 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {pagedModels.map((m) => (
-                      <tr key={m.id}>
-                        <td style={tdStyle}>
-                          {m.previewUrl ? (
-                            <img
-                              src={m.previewUrl}
-                              alt={m.name}
-                              style={{ width: '44px', height: '44px', objectFit: 'cover', borderRadius: '6px' }}
-                            />
-                          ) : (
-                            <div
-                              style={{
-                                width: '44px',
-                                height: '44px',
-                                borderRadius: '6px',
-                                backgroundColor: '#1e293b',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                fontSize: '16px',
-                              }}
-                            >
-                              📦
-                            </div>
-                          )}
-                        </td>
-                        <td style={tdStyle}>
-                          <div style={{ fontWeight: 600 }}>{m.name}</div>
-                          <div style={{ fontSize: '11px', color: '#94a3b8' }}>
-                            {m.sku ? `SKU: ${m.sku}` : m.id}
-                          </div>
-                        </td>
-                        <td style={tdStyle}>{getModelCategoryLabel(m.category)}</td>
-                        <td style={tdStyle}>
-                          <div>{[m.color, m.material].filter(Boolean).join(' · ') || '—'}</div>
-                          {m.style && <div style={{ fontSize: '11px', color: '#94a3b8' }}>{m.style}</div>}
-                          {m.changeableMaterialSlots && m.changeableMaterialSlots.length > 0 && (
-                            <div style={{ fontSize: '10.5px', color: '#38bdf8', marginTop: '2px' }}>
-                              Материали: {m.changeableMaterialSlots.join(', ')}
-                            </div>
-                          )}
-                        </td>
-                        <td style={tdStyle}>
-                          {m.dimensionsCm.width} × {m.dimensionsCm.height} × {m.dimensionsCm.depth}
-                        </td>
-                        <td style={tdStyle}>
-                          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                            {m.isPremium && (
-                              <span style={{ color: '#fbbf24', fontWeight: 600 }}>★ Премиум</span>
+                    {pagedModels.map((m) => {
+                      const slotSummaries = (() => {
+                        const labelsMap = m.materialSlotLabels ?? {};
+                        const keys =
+                          m.changeableMaterialSlots && m.changeableMaterialSlots.length > 0
+                            ? m.changeableMaterialSlots
+                            : Object.keys(labelsMap);
+                        return keys.map((k) =>
+                          labelsMap[k] ? `${labelsMap[k]} (${k})` : k
+                        );
+                      })();
+
+                      return (
+                        <tr key={m.id}>
+                          <td style={tdStyle}>
+                            {m.previewUrl ? (
+                              <img
+                                src={m.previewUrl}
+                                alt={m.name}
+                                style={{ width: '44px', height: '44px', objectFit: 'cover', borderRadius: '6px' }}
+                              />
+                            ) : (
+                              <div
+                                style={{
+                                  width: '44px',
+                                  height: '44px',
+                                  borderRadius: '6px',
+                                  backgroundColor: '#1e293b',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  fontSize: '16px',
+                                }}
+                              >
+                                📦
+                              </div>
                             )}
-                            <span style={{ color: m.isActive ? '#34d399' : '#94a3b8' }}>
-                              {m.isActive ? 'Активен' : 'Скрит'}
-                            </span>
-                          </div>
-                        </td>
-                        <td style={tdStyle}>
-                          <div style={{ display: 'flex', gap: '6px' }}>
-                            <button
-                              type="button"
-                              className="btn"
-                              style={{ padding: '4px 8px', fontSize: '11.5px' }}
-                              onClick={() => handleEditModel(m)}
-                            >
-                              Редакция
-                            </button>
-                            <button
-                              type="button"
-                              className="btn"
-                              style={{ padding: '4px 8px', fontSize: '11.5px', color: '#fda4af' }}
-                              onClick={() => handleDeleteModel(m)}
-                            >
-                              Изтрий
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td style={tdStyle}>
+                            <div style={{ fontWeight: 600 }}>{m.name}</div>
+                            <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                              {m.sku ? `SKU: ${m.sku}` : m.id}
+                            </div>
+                          </td>
+                          <td style={tdStyle}>{getModelCategoryLabel(m.category)}</td>
+                          <td style={tdStyle}>
+                            <div>{[m.color, m.material].filter(Boolean).join(' · ') || '—'}</div>
+                            {m.style && <div style={{ fontSize: '11px', color: '#94a3b8' }}>{m.style}</div>}
+                            {slotSummaries.length > 0 && (
+                              <div style={{ fontSize: '10.5px', color: '#38bdf8', marginTop: '2px' }}>
+                                Материали: {slotSummaries.join(', ')}
+                              </div>
+                            )}
+                          </td>
+                          <td style={tdStyle}>
+                            {m.dimensionsCm.width} × {m.dimensionsCm.height} × {m.dimensionsCm.depth}
+                          </td>
+                          <td style={tdStyle}>
+                            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                              {m.isPremium && (
+                                <span style={{ color: '#fbbf24', fontWeight: 600 }}>★ Премиум</span>
+                              )}
+                              <span style={{ color: m.isActive ? '#34d399' : '#94a3b8' }}>
+                                {m.isActive ? 'Активен' : 'Скрит'}
+                              </span>
+                            </div>
+                          </td>
+                          <td style={tdStyle}>
+                            <div style={{ display: 'flex', gap: '6px' }}>
+                              <button
+                                type="button"
+                                className="btn"
+                                style={{ padding: '4px 8px', fontSize: '11.5px' }}
+                                onClick={() => handleEditModel(m)}
+                              >
+                                Редакция
+                              </button>
+                              <button
+                                type="button"
+                                className="btn"
+                                style={{ padding: '4px 8px', fontSize: '11.5px', color: '#fda4af' }}
+                                onClick={() => handleDeleteModel(m)}
+                              >
+                                Изтрий
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {pagedModels.length === 0 && (
                       <tr>
                         <td colSpan={7} style={{ ...tdStyle, textAlign: 'center', color: '#94a3b8', padding: '20px' }}>

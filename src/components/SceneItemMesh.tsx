@@ -191,6 +191,17 @@ function apply9SliceToOpeningMeshes(
   }
 }
 
+function applySlotDisplayLabels(
+  slots: DiscoveredMaterialSlot[],
+  labelsMap?: Record<string, string>
+): DiscoveredMaterialSlot[] {
+  if (!labelsMap) return slots;
+  return slots.map((slot) => {
+    const custom = labelsMap[slot.key]?.trim();
+    return custom ? { ...slot, label: custom } : slot;
+  });
+}
+
 export function SceneItemMesh({
   item,
   model,
@@ -214,6 +225,7 @@ export function SceneItemMesh({
   const isDraggingRef = useRef(false);
   const materialsByKeyRef = useRef<MaterialSlotMap>(new Map());
   const originalBackupRef = useRef<MaterialBackupMap>(new Map());
+  const baseDiscoveredSlotsRef = useRef<DiscoveredMaterialSlot[]>([]);
   const bakedVerticesRef = useRef<BakedMeshVertexBackup[]>([]);
   const openingScaleRef = useRef<[number, number, number]>([
     Math.abs(item.scale[0] || 1),
@@ -239,6 +251,7 @@ export function SceneItemMesh({
         setLoadedScene(null);
         setLoadError(false);
         bakedVerticesRef.current = [];
+        baseDiscoveredSlotsRef.current = [];
         return;
       }
 
@@ -303,7 +316,7 @@ export function SceneItemMesh({
             const cloned = m.clone() as THREE.MeshStandardMaterial;
             const rawName = (cloned.name || mesh.name || '').trim();
             const key = rawName || `part_${unnamedCounter++}`;
-            const label =
+            const fallbackLabel =
               rawName && !rawName.startsWith('Material_')
                 ? rawName
                 : `Част ${discoveredSlots.length + 1}`;
@@ -323,7 +336,7 @@ export function SceneItemMesh({
               });
               discoveredSlots.push({
                 key,
-                label,
+                label: fallbackLabel,
                 defaultColorHex: colorHex,
               });
             }
@@ -340,6 +353,7 @@ export function SceneItemMesh({
         materialsByKeyRef.current = matMap;
         originalBackupRef.current = backupMap;
         bakedVerticesRef.current = vertexBackups;
+        baseDiscoveredSlotsRef.current = discoveredSlots;
 
         const wrapper = new THREE.Group();
         if (openingKind) {
@@ -372,13 +386,17 @@ export function SceneItemMesh({
         setLoadedScene(wrapper);
 
         if (onMaterialsDiscovered) {
-          onMaterialsDiscovered(item.instanceId, discoveredSlots);
+          onMaterialsDiscovered(
+            item.instanceId,
+            applySlotDisplayLabels(discoveredSlots, model.materialSlotLabels)
+          );
         }
       } catch {
         if (!cancelled) {
           setLoadError(true);
           setLoadedScene(null);
           bakedVerticesRef.current = [];
+          baseDiscoveredSlotsRef.current = [];
         }
       }
     }
@@ -388,6 +406,20 @@ export function SceneItemMesh({
       cancelled = true;
     };
   }, [model.glbUrl, targetW, targetH, targetD, openingKind]);
+
+  // Обновяване на имената на слотовете при промяна в каталога без повторно зареждане на .glb
+  useEffect(() => {
+    if (!onMaterialsDiscovered || baseDiscoveredSlotsRef.current.length === 0) {
+      return;
+    }
+    onMaterialsDiscovered(
+      item.instanceId,
+      applySlotDisplayLabels(
+        baseDiscoveredSlotsRef.current,
+        model.materialSlotLabels
+      )
+    );
+  }, [item.instanceId, model.materialSlotLabels, onMaterialsDiscovered]);
 
   // Прилагане на сменените цветове / PBR текстури по частите на модела
   useEffect(() => {
