@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   DEFAULT_CATEGORY_LABELS,
   DEFAULT_TEXTURE_CATEGORY_LABELS,
+  ELECTRICAL_TYPE_LABELS,
 } from '../types/editor';
 import type {
   CatalogCategoryItem,
@@ -11,6 +12,7 @@ import type {
   CatalogTexture,
   CreateModelInput,
   CreateTextureInput,
+  ElectricalDeviceType,
   ScaleMode,
 } from '../types/editor';
 import type {
@@ -100,6 +102,37 @@ interface AdminSceneItem {
   updatedAt: string;
 }
 
+const BRAND_PRESETS = [
+  'Legrand',
+  'Schneider Electric',
+  'Panasonic',
+  'Viko',
+  'ABB',
+  'Bticino',
+  'Simon',
+  'Gewiss',
+];
+
+const SERIES_PRESETS = [
+  'Valena Life',
+  'Valena Allure',
+  'Niloe Step',
+  'Celiane',
+  'Asfora',
+  'Sedna Design',
+  'Odace',
+  'Unica',
+  'Karre',
+  'Meridian',
+];
+
+const ELECTRICAL_TYPE_OPTIONS: Array<{ value: ElectricalDeviceType; label: string }> = (
+  Object.keys(ELECTRICAL_TYPE_LABELS) as ElectricalDeviceType[]
+).map((key) => ({
+  value: key,
+  label: ELECTRICAL_TYPE_LABELS[key],
+}));
+
 const COLOR_PRESETS = [
   'Бял',
   'Черен',
@@ -127,6 +160,7 @@ const MATERIAL_PRESETS = [
   'Стъкло',
   'Камък / Мрамор',
   'Керамика / Порцелан',
+  'Термопласт / Поликарбонат',
 ];
 
 const STYLE_PRESETS = [
@@ -367,6 +401,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   // Филтри и пагинация за 3D МОДЕЛИ (подготвени за 10 000+ модела)
   const [mSearch, setMSearch] = useState('');
   const [mCategory, setMCategory] = useState('all');
+  const [mBrandFilter, setMBrandFilter] = useState('all');
+  const [mSeriesFilter, setMSeriesFilter] = useState('all');
   const [mColor, setMColor] = useState('all');
   const [mMaterial, setMMaterial] = useState('all');
   const [mStyle, setMStyle] = useState('all');
@@ -385,6 +421,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [mName, setMName] = useState('');
   const [mSku, setMSku] = useState('');
+  const [mFormBrand, setMFormBrand] = useState('');
+  const [mFormSeries, setMFormSeries] = useState('');
+  const [mFormElectricalType, setMFormElectricalType] = useState<ElectricalDeviceType | ''>('');
   const [mFormCategory, setMFormCategory] = useState('sofas');
   const [mFormColor, setMFormColor] = useState('');
   const [mFormMaterial, setMFormMaterial] = useState('');
@@ -589,6 +628,38 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     };
   }, [mGlbUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const modelBrandOptions = useMemo(() => {
+    const set = new Set<string>(BRAND_PRESETS);
+    models.forEach((m) => {
+      if (m.brand && m.brand.trim()) set.add(m.brand.trim());
+    });
+    return Array.from(set);
+  }, [models]);
+
+  const modelSeriesOptions = useMemo(() => {
+    const set = new Set<string>(SERIES_PRESETS);
+    models.forEach((m) => {
+      if (m.series && m.series.trim()) set.add(m.series.trim());
+    });
+    return Array.from(set);
+  }, [models]);
+
+  const activeCatalogBrands = useMemo(() => {
+    const set = new Set<string>();
+    models.forEach((m) => {
+      if (m.brand && m.brand.trim()) set.add(m.brand.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [models]);
+
+  const activeCatalogSeries = useMemo(() => {
+    const set = new Set<string>();
+    models.forEach((m) => {
+      if (m.series && m.series.trim()) set.add(m.series.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [models]);
+
   const modelColorOptions = useMemo(() => {
     const set = new Set<string>(COLOR_PRESETS);
     models.forEach((m) => {
@@ -624,6 +695,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
     return models.filter((m) => {
       if (mCategory !== 'all' && m.category !== mCategory) return false;
+      if (mBrandFilter !== 'all' && (m.brand || '') !== mBrandFilter) return false;
+      if (mSeriesFilter !== 'all' && (m.series || '') !== mSeriesFilter) return false;
       if (mColor !== 'all' && (m.color || '') !== mColor) return false;
       if (mMaterial !== 'all' && (m.material || '') !== mMaterial) return false;
       if (mStyle !== 'all' && (m.style || '') !== mStyle) return false;
@@ -640,9 +713,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       if (maxH !== null && !Number.isNaN(maxH) && m.dimensionsCm.height > maxH) return false;
 
       if (q) {
+        const elecLabel = m.electricalType
+          ? ELECTRICAL_TYPE_LABELS[m.electricalType] || m.electricalType
+          : '';
         const hay = [
           m.name,
           m.sku || '',
+          m.brand || '',
+          m.series || '',
+          elecLabel,
           m.category,
           getModelCategoryLabel(m.category),
           m.color || '',
@@ -661,6 +740,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     models,
     mSearch,
     mCategory,
+    mBrandFilter,
+    mSeriesFilter,
     mColor,
     mMaterial,
     mStyle,
@@ -687,6 +768,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   }, [
     mSearch,
     mCategory,
+    mBrandFilter,
+    mSeriesFilter,
     mColor,
     mMaterial,
     mStyle,
@@ -939,6 +1022,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setEditingModelId(null);
     setMName('');
     setMSku('');
+    setMFormBrand('');
+    setMFormSeries('');
+    setMFormElectricalType('');
     setMFormCategory(modelCategories[0]?.slug || 'sofas');
     setMFormColor('');
     setMFormMaterial('');
@@ -961,6 +1047,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setEditingModelId(m.id);
     setMName(m.name);
     setMSku(m.sku || '');
+    setMFormBrand(m.brand || '');
+    setMFormSeries(m.series || '');
+    setMFormElectricalType(m.electricalType || '');
     setMFormCategory(m.category);
     setMFormColor(m.color || '');
     setMFormMaterial(m.material || '');
@@ -1039,6 +1128,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     const payload: CreateModelInput = {
       name: mName.trim(),
       sku: mSku.trim() || undefined,
+      brand: mFormBrand.trim() || undefined,
+      series: mFormSeries.trim() || undefined,
+      electricalType: mFormElectricalType || undefined,
       category: mFormCategory,
       color: mFormColor.trim() || undefined,
       material: mFormMaterial.trim() || undefined,
@@ -1053,9 +1145,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         allowY: mScaleMode === 'free',
         allowZ: mScaleMode !== 'fixed',
         minCm: {
-          width: Math.max(10, Math.round(w * 0.5)),
-          height: Math.max(10, Math.round(h * 0.5)),
-          depth: Math.max(10, Math.round(d * 0.5)),
+          width: Math.max(1, Math.round(w * 0.5)),
+          height: Math.max(1, Math.round(h * 0.5)),
+          depth: Math.max(1, Math.round(d * 0.5)),
         },
         maxCm: {
           width: Math.max(w, Math.round(w * 2)),
@@ -1748,6 +1840,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   onClick={() => {
                     setMSearch('');
                     setMCategory('all');
+                    setMBrandFilter('all');
+                    setMSeriesFilter('all');
                     setMColor('all');
                     setMMaterial('all');
                     setMStyle('all');
@@ -1767,13 +1861,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
               <div style={grid4Style}>
                 <div style={fieldStyle}>
-                  <label style={labelStyle}>Търсене (име, SKU, таг)</label>
+                  <label style={labelStyle}>Търсене (име, марка, серия, SKU, таг)</label>
                   <input
                     type="text"
                     className="input-control"
                     value={mSearch}
                     onChange={(e) => setMSearch(e.target.value)}
-                    placeholder="напр. диван, SKU-104, букле..."
+                    placeholder="напр. диван, Legrand, Valena, SKU-104..."
                   />
                 </div>
 
@@ -1793,6 +1887,40 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   </select>
                 </div>
 
+                <div style={fieldStyle}>
+                  <label style={labelStyle}>Марка / Производител</label>
+                  <select
+                    className="input-control"
+                    value={mBrandFilter}
+                    onChange={(e) => setMBrandFilter(e.target.value)}
+                  >
+                    <option value="all">Всички марки</option>
+                    {activeCatalogBrands.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={fieldStyle}>
+                  <label style={labelStyle}>Серия</label>
+                  <select
+                    className="input-control"
+                    value={mSeriesFilter}
+                    onChange={(e) => setMSeriesFilter(e.target.value)}
+                  >
+                    <option value="all">Всички серии</option>
+                    {activeCatalogSeries.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ ...grid4Style, marginTop: '10px' }}>
                 <div style={fieldStyle}>
                   <label style={labelStyle}>Цвят</label>
                   <select
@@ -1824,9 +1952,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     ))}
                   </select>
                 </div>
-              </div>
 
-              <div style={{ ...grid4Style, marginTop: '10px' }}>
                 <div style={fieldStyle}>
                   <label style={labelStyle}>Стил</label>
                   <select
@@ -1843,43 +1969,45 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   </select>
                 </div>
 
-                <div style={fieldStyle}>
-                  <label style={labelStyle}>Ниво на достъп</label>
-                  <select
-                    className="input-control"
-                    value={mAccess}
-                    onChange={(e) => setMAccess(e.target.value as 'all' | 'free' | 'premium')}
-                  >
-                    <option value="all">Всички (Free + Премиум)</option>
-                    <option value="free">Само Free</option>
-                    <option value="premium">Само ★ Премиум</option>
-                  </select>
-                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' }}>
+                  <div style={fieldStyle}>
+                    <label style={labelStyle}>Достъп</label>
+                    <select
+                      className="input-control"
+                      value={mAccess}
+                      onChange={(e) => setMAccess(e.target.value as 'all' | 'free' | 'premium')}
+                    >
+                      <option value="all">Всички</option>
+                      <option value="free">Free</option>
+                      <option value="premium">★ Премиум</option>
+                    </select>
+                  </div>
 
-                <div style={fieldStyle}>
-                  <label style={labelStyle}>Статус</label>
-                  <select
-                    className="input-control"
-                    value={mStatus}
-                    onChange={(e) => setMStatus(e.target.value as 'all' | 'active' | 'inactive')}
-                  >
-                    <option value="all">Всички</option>
-                    <option value="active">Само активни</option>
-                    <option value="inactive">Само скрити</option>
-                  </select>
-                </div>
+                  <div style={fieldStyle}>
+                    <label style={labelStyle}>Статус</label>
+                    <select
+                      className="input-control"
+                      value={mStatus}
+                      onChange={(e) => setMStatus(e.target.value as 'all' | 'active' | 'inactive')}
+                    >
+                      <option value="all">Всички</option>
+                      <option value="active">Активни</option>
+                      <option value="inactive">Скрити</option>
+                    </select>
+                  </div>
 
-                <div style={fieldStyle}>
-                  <label style={labelStyle}>На страница</label>
-                  <select
-                    className="input-control"
-                    value={String(mPageSize)}
-                    onChange={(e) => setMPageSize(Number(e.target.value))}
-                  >
-                    <option value="24">24 модела</option>
-                    <option value="48">48 модела</option>
-                    <option value="96">96 модела</option>
-                  </select>
+                  <div style={fieldStyle}>
+                    <label style={labelStyle}>Стр.</label>
+                    <select
+                      className="input-control"
+                      value={String(mPageSize)}
+                      onChange={(e) => setMPageSize(Number(e.target.value))}
+                    >
+                      <option value="24">24</option>
+                      <option value="48">48</option>
+                      <option value="96">96</option>
+                    </select>
+                  </div>
                 </div>
               </div>
 
@@ -1967,7 +2095,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     className="input-control"
                     value={mName}
                     onChange={(e) => setMName(e.target.value)}
-                    placeholder="напр. Ъглов диван Milan"
+                    placeholder="напр. Контакт Шуко Valena Life"
                   />
                 </div>
 
@@ -1993,7 +2121,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     className="input-control"
                     value={mSku}
                     onChange={(e) => setMSku(e.target.value)}
-                    placeholder="напр. SOF-001"
+                    placeholder="напр. 753120"
                   />
                 </div>
 
@@ -2007,6 +2135,63 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <option value="fixed">Фиксиран (fixed)</option>
                     <option value="constrained">Ограничен (constrained)</option>
                     <option value="free">Свободен (free)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* МАРКА, СЕРИЯ И ТИП ЕЛЕКТРОАПАРАТ */}
+              <div style={{ ...grid3Style, marginTop: '10px' }}>
+                <div style={fieldStyle}>
+                  <label style={labelStyle}>Марка / Производител</label>
+                  <input
+                    type="text"
+                    list="model-brands-datalist"
+                    className="input-control"
+                    value={mFormBrand}
+                    onChange={(e) => setMFormBrand(e.target.value)}
+                    placeholder="напр. Legrand, Schneider Electric, Panasonic..."
+                  />
+                  <datalist id="model-brands-datalist">
+                    {modelBrandOptions.map((b) => (
+                      <option key={b} value={b} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div style={fieldStyle}>
+                  <label style={labelStyle}>Серия / Колекция</label>
+                  <input
+                    type="text"
+                    list="model-series-datalist"
+                    className="input-control"
+                    value={mFormSeries}
+                    onChange={(e) => setMFormSeries(e.target.value)}
+                    placeholder="напр. Valena Life, Asfora, Sedna..."
+                  />
+                  <datalist id="model-series-datalist">
+                    {modelSeriesOptions.map((s) => (
+                      <option key={s} value={s} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div style={fieldStyle}>
+                  <label style={labelStyle}>
+                    Тип електроапарат {mFormCategory === 'electrical' ? '⚡' : '(по избор)'}
+                  </label>
+                  <select
+                    className="input-control"
+                    value={mFormElectricalType}
+                    onChange={(e) =>
+                      setMFormElectricalType(e.target.value as ElectricalDeviceType | '')
+                    }
+                  >
+                    <option value="">— Не е приложимо / Общ —</option>
+                    {ELECTRICAL_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -2070,7 +2255,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     className="input-control"
                     value={mFormTags}
                     onChange={(e) => setMFormTags(e.target.value)}
-                    placeholder="лежанка, релакс, модулен"
+                    placeholder="шуко, рамка, стена, модулен"
                   />
                 </div>
               </div>
@@ -2323,7 +2508,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             style={{ fontSize: '11.5px', padding: '5px 8px' }}
                             value={customLabel}
                             onChange={(e) => handleSlotLabelChange(mat.name, e.target.value)}
-                            placeholder={`Име за клиента (напр. Корпус, Врати...)`}
+                            placeholder="Име за клиента (напр. Рамка, Клавиш...)"
                           />
                         </div>
                       );
@@ -2372,7 +2557,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <thead>
                     <tr>
                       <th style={thStyle}>Превю</th>
-                      <th style={thStyle}>Модел / SKU</th>
+                      <th style={thStyle}>Модел / Марка / SKU</th>
                       <th style={thStyle}>Категория</th>
                       <th style={thStyle}>Цвят / Материал / Стил</th>
                       <th style={thStyle}>Размери (Ш×В×Д см)</th>
@@ -2421,11 +2606,23 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           </td>
                           <td style={tdStyle}>
                             <div style={{ fontWeight: 600 }}>{m.name}</div>
+                            {(m.brand || m.series) && (
+                              <div style={{ fontSize: '11px', color: '#38bdf8' }}>
+                                {[m.brand, m.series].filter(Boolean).join(' · ')}
+                              </div>
+                            )}
                             <div style={{ fontSize: '11px', color: '#94a3b8' }}>
                               {m.sku ? `SKU: ${m.sku}` : m.id}
                             </div>
                           </td>
-                          <td style={tdStyle}>{getModelCategoryLabel(m.category)}</td>
+                          <td style={tdStyle}>
+                            <div>{getModelCategoryLabel(m.category)}</div>
+                            {m.electricalType && (
+                              <div style={{ fontSize: '10.5px', color: '#fbbf24', marginTop: '2px' }}>
+                                ⚡ {ELECTRICAL_TYPE_LABELS[m.electricalType] || m.electricalType}
+                              </div>
+                            )}
+                          </td>
                           <td style={tdStyle}>
                             <div>{[m.color, m.material].filter(Boolean).join(' · ') || '—'}</div>
                             {m.style && <div style={{ fontSize: '11px', color: '#94a3b8' }}>{m.style}</div>}

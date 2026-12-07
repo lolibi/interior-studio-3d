@@ -5,13 +5,14 @@ import type {
   SceneObject,
   WardrobeSpec,
 } from '../types/editor';
+import { ELECTRICAL_TYPE_LABELS } from '../types/editor';
 import {
   findClosedRoomPolygons,
   getWallLengthM,
 } from '../types/room';
 import type { RoomConfig } from '../types/room';
 
-export type BomSection = 'room' | 'parametric' | 'catalog';
+export type BomSection = 'room' | 'parametric' | 'electrical' | 'catalog';
 
 export interface BomLineItem {
   id: string;
@@ -32,6 +33,7 @@ export interface ProjectBomReport {
     boardAreaM2: number;
     countertopLm: number;
     hardwareCount: number;
+    electricalCount: number;
     catalogFurnitureCount: number;
   };
 }
@@ -61,6 +63,11 @@ function resolveFinishLabel(
     if (found) return `Текстура: ${found.name}`;
   }
   return colorHex ? `Цвят ${colorHex.toUpperCase()}` : 'Стандартен декор';
+}
+
+function isElectricalObject(obj: SceneObject, model?: CatalogModel): boolean {
+  const cat = (obj.category || model?.category || '').trim().toLowerCase();
+  return cat === 'electrical' || Boolean(model?.electricalType);
 }
 
 function buildWardrobeBom(
@@ -757,7 +764,20 @@ export function buildProjectBomReport(
     }
   }
 
-  // 4. ГОТОВИ 3D МОДЕЛИ ОТ КАТАЛОГА (ГРУПИРАНИ ПО МОДЕЛ И МАЩАБ)
+  // 4. ЕЛЕКТРОИНСТАЛАЦИЯ — КОНТАКТИ И КЛЮЧОВЕ (ГРУПИРАНИ ПО ВИД, МАРКА, СЕРИЯ, ЦВЯТ И SKU)
+  const electricalGroups = new Map<
+    string,
+    {
+      name: string;
+      spec: string;
+      count: number;
+      heightsCm: Set<number>;
+    }
+  >();
+
+  let electricalCount = 0;
+
+  // 5. ГОТОВИ 3D МОДЕЛИ ОТ КАТАЛОГА (ГРУПИРАНИ ПО МОДЕЛ И МАЩАБ)
   const catalogGroups = new Map<
     string,
     {
@@ -770,8 +790,59 @@ export function buildProjectBomReport(
   let catalogFurnitureCount = 0;
   for (const obj of sceneObjects) {
     if (obj.parametric) continue;
-    catalogFurnitureCount++;
     const model = models.find((m) => m.id === obj.modelId);
+
+    if (isElectricalObject(obj, model)) {
+      electricalCount++;
+      const typeLabel =
+        model?.electricalType && ELECTRICAL_TYPE_LABELS[model.electricalType]
+          ? ELECTRICAL_TYPE_LABELS[model.electricalType]
+          : obj.name || model?.name || 'Електромеханизъм';
+
+      const brand = (model?.brand ?? '').trim();
+      const series = (model?.series ?? '').trim();
+      const color = (model?.color ?? '').trim();
+      const sku = (model?.sku ?? '').trim();
+
+      const specParts: string[] = [];
+      if (brand && series) {
+        specParts.push(`${brand} — серия ${series}`);
+      } else if (brand) {
+        specParts.push(`Марка: ${brand}`);
+      } else if (series) {
+        specParts.push(`Серия: ${series}`);
+      }
+      if (color) {
+        specParts.push(`Цвят: ${color}`);
+      }
+      if (sku) {
+        specParts.push(`SKU: ${sku}`);
+      }
+      if (specParts.length === 0 && model?.name && model.name !== typeLabel) {
+        specParts.push(model.name);
+      }
+
+      const specStr =
+        specParts.length > 0 ? specParts.join(' • ') : 'Стандартен механизъм';
+      const heightCm = Math.max(0, Math.round((obj.position?.[1] ?? 0) * 100));
+      const key = `${typeLabel}::${brand}::${series}::${color}::${sku}`;
+
+      const existingEl = electricalGroups.get(key);
+      if (existingEl) {
+        existingEl.count += 1;
+        existingEl.heightsCm.add(heightCm);
+      } else {
+        electricalGroups.set(key, {
+          name: typeLabel,
+          spec: specStr,
+          count: 1,
+          heightsCm: new Set([heightCm]),
+        });
+      }
+      continue;
+    }
+
+    catalogFurnitureCount++;
     const wCm = Math.round((model?.dimensionsCm.width ?? 100) * obj.scale[0]);
     const hCm = Math.round((model?.dimensionsCm.height ?? 100) * obj.scale[1]);
     const dCm = Math.round((model?.dimensionsCm.depth ?? 100) * obj.scale[2]);
@@ -789,6 +860,27 @@ export function buildProjectBomReport(
         count: 1,
       });
     }
+  }
+
+  let elIdx = 0;
+  for (const [, entry] of electricalGroups) {
+    elIdx++;
+    const sortedHeights = Array.from(entry.heightsCm).sort((a, b) => a - b);
+    const heightNote =
+      sortedHeights.length > 0
+        ? `Височина монтаж: ${sortedHeights.map((h) => `${h} см`).join(', ')}`
+        : undefined;
+
+    items.push({
+      id: `electrical-item-${elIdx}`,
+      section: 'electrical',
+      groupTitle: 'Електроинсталация — Контакти и ключове',
+      itemName: entry.name,
+      materialOrSpec: entry.spec,
+      quantity: entry.count,
+      unit: 'бр.',
+      notes: heightNote,
+    });
   }
 
   let catIdx = 0;
@@ -837,6 +929,7 @@ export function buildProjectBomReport(
       boardAreaM2: round2(boardAreaM2),
       countertopLm: round2(countertopLm),
       hardwareCount: Math.round(hardwareCount),
+      electricalCount,
       catalogFurnitureCount,
     },
   };
@@ -849,6 +942,7 @@ export function exportBomToCsv(
   const sectionNames: Record<BomSection, string> = {
     room: 'Помещение',
     parametric: 'Мебели по поръчка',
+    electrical: 'Електроинсталация',
     catalog: 'Каталожни мебели',
   };
 

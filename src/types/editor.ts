@@ -4,6 +4,41 @@ export type PlacementMode = 'free' | 'wall' | 'grid';
 export type ScaleMode = 'fixed' | 'constrained' | 'free';
 export type DisplayUnit = 'm' | 'cm';
 
+export type ElectricalDeviceType =
+  | 'socket-single'
+  | 'socket-double'
+  | 'socket-triple'
+  | 'socket-ip44'
+  | 'switch-single'
+  | 'switch-double'
+  | 'switch-two-way'
+  | 'switch-cross'
+  | 'push-button'
+  | 'data-tv-rj45'
+  | 'frame-1'
+  | 'frame-2'
+  | 'frame-3'
+  | 'frame-4'
+  | 'other';
+
+export const ELECTRICAL_TYPE_LABELS: Record<ElectricalDeviceType, string> = {
+  'socket-single': 'Контакт единичен (Шуко)',
+  'socket-double': 'Контакт двоен',
+  'socket-triple': 'Контакт троен',
+  'socket-ip44': 'Контакт влагозащитен (IP44)',
+  'switch-single': 'Ключ единичен',
+  'switch-double': 'Ключ двоен (сериен)',
+  'switch-two-way': 'Ключ девиаторен',
+  'switch-cross': 'Ключ кръстат',
+  'push-button': 'Бутон / Звънец',
+  'data-tv-rj45': 'Розетка TV / Интернет (RJ45)',
+  'frame-1': 'Декоративна рамка (единична)',
+  'frame-2': 'Декоративна рамка (двойна)',
+  'frame-3': 'Декоративна рамка (тройна)',
+  'frame-4': 'Декоративна рамка (четворна)',
+  other: 'Друг електромеханизъм',
+};
+
 export interface DimensionsCm {
   width: number;
   height: number;
@@ -31,6 +66,9 @@ export interface CatalogModel {
   id: string;
   name: string;
   sku?: string;
+  brand?: string;
+  series?: string;
+  electricalType?: ElectricalDeviceType;
   category: string;
   color?: string;
   material?: string;
@@ -209,6 +247,7 @@ export const WALL_SNAP_CATEGORIES: string[] = [
   'beds',
   'cabinets',
   'tv-units',
+  'electrical',
 ];
 
 export const DEFAULT_WARDROBE_SPEC: WardrobeSpec = {
@@ -278,6 +317,7 @@ export const DEFAULT_CATEGORY_LABELS: Record<string, string> = {
   wardrobes: 'Гардероби',
   kitchen: 'Кухня',
   lighting: 'Осветление',
+  electrical: 'Контакти и ключове',
   decor: 'Декорация',
   other: 'Други',
 };

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import type {
   CatalogModel,
   CatalogTexture,
@@ -23,6 +23,7 @@ interface ProjectBomModalProps {
 const SECTION_LABELS: Record<BomSection, string> = {
   room: 'Помещение, подове и стени',
   parametric: 'Мебели по поръчка (разкрой и обков)',
+  electrical: '⚡ Контакти и ключове',
   catalog: 'Готови мебели от каталога',
 };
 
@@ -103,7 +104,7 @@ export function ProjectBomModal({
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 28px; font-size: 13px; }
     h1 { font-size: 20px; margin: 0 0 4px 0; }
     .meta { color: #475569; font-size: 12px; margin-bottom: 18px; }
-    .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px; }
+    .cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 20px; }
     .card { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; background: #f8fafc; }
     .card-lbl { font-size: 11px; color: #475569; }
     .card-val { font-size: 16px; font-weight: 700; margin-top: 2px; }
@@ -125,6 +126,7 @@ export function ProjectBomModal({
     <div class="card"><div class="card-lbl">Чиста площ стени</div><div class="card-val">${report.summary.netWallAreaM2.toFixed(2)} м²</div></div>
     <div class="card"><div class="card-lbl">Плочи ПДЧ / МДФ</div><div class="card-val">${report.summary.boardAreaM2.toFixed(2)} м²</div></div>
     <div class="card"><div class="card-lbl">Термоплот</div><div class="card-val">${report.summary.countertopLm.toFixed(2)} л.м.</div></div>
+    <div class="card"><div class="card-lbl">Контакти и ключове</div><div class="card-val">${report.summary.electricalCount} бр.</div></div>
   </div>
   <table>
     <thead>
@@ -192,7 +194,7 @@ export function ProjectBomModal({
               📋 Спецификация и разкрой (BOM) — {projectTitle}
             </div>
             <div style={{ fontSize: '11.5px', color: '#94a3b8' }}>
-              Автоматично изчислени квадратури, плочи за разкрой, плотове, обков и мебели
+              Автоматично изчислени квадратури, плочи за разкрой, плотове, обков, електро и мебели
             </div>
           </div>
 
@@ -225,7 +227,7 @@ export function ProjectBomModal({
             padding: '12px 16px',
             borderBottom: '1px solid #1e293b',
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))',
             gap: '8px',
             backgroundColor: '#0b1220',
           }}
@@ -298,6 +300,21 @@ export function ProjectBomModal({
             </div>
             <div style={{ fontSize: '16px', fontWeight: 700, color: '#e2e8f0' }}>
               {report.summary.hardwareCount} бр.
+            </div>
+          </div>
+
+          <div
+            style={{
+              backgroundColor: '#1e293b',
+              borderRadius: '8px',
+              padding: '8px 10px',
+            }}
+          >
+            <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>
+              Контакти и ключове
+            </div>
+            <div style={{ fontSize: '16px', fontWeight: 700, color: '#f59e0b' }}>
+              {report.summary.electricalCount} бр.
             </div>
           </div>
 
@@ -391,9 +408,8 @@ export function ProjectBomModal({
               </thead>
               <tbody>
                 {groupedByTitle.map((group) => (
-                  <>
+                  <Fragment key={`grp-${group.title}`}>
                     <tr
-                      key={`grp-${group.title}`}
                       style={{
                         backgroundColor: '#1e293b',
                         borderTop: '1px solid #334155',
@@ -455,7 +471,7 @@ export function ProjectBomModal({
                         </td>
                       </tr>
                     ))}
-                  </>
+                  </Fragment>
                 ))}
               </tbody>
             </table>
