@@ -60,12 +60,20 @@ import { useHistoryState } from './hooks/useHistoryState';
 import { TopBar } from './components/TopBar';
 import { CatalogDrawer } from './components/CatalogDrawer';
 import { Viewport3D } from './components/Viewport3D';
-import type { ViewportCameraMode } from './components/Viewport3D';
+import type {
+  ViewportCameraMode,
+  WalkthroughRequest,
+} from './components/Viewport3D';
 import { RightInspector } from './components/RightInspector';
 import type { SurfaceBatchPatch } from './components/RightInspector';
 import type { DiscoveredMaterialSlot } from './components/SceneItemMesh';
 import { ParametricBuilderModal } from './components/ParametricBuilderModal';
 import { ProjectBomModal } from './components/ProjectBomModal';
+import {
+  ExportRenderModal,
+  type RenderCaptureRequest,
+  type RenderCaptureResult,
+} from './components/ExportRenderModal';
 import { AuthModal } from './components/AuthModal';
 import { AdminPage } from './components/AdminPage';
 import { AdminWallGlbImportButton } from './components/AdminWallGlbImportButton';
@@ -325,6 +333,15 @@ export function App() {
   const [catalogOpen, setCatalogOpen] = useState<boolean>(true);
   const [viewMode, setViewMode] = useState<ViewportCameraMode>('3d');
   const [roomPanelOpen, setRoomPanelOpen] = useState<boolean>(false);
+
+  // Експорт, 3D рендер и разходка с таван
+  const [exportRenderModalOpen, setExportRenderModalOpen] =
+    useState<boolean>(false);
+  const [walkthroughRequest, setWalkthroughRequest] =
+    useState<WalkthroughRequest | null>(null);
+  const captureHandlerRef = useRef<
+    ((req: RenderCaptureRequest) => Promise<RenderCaptureResult>) | null
+  >(null);
 
   const unit: DisplayUnit = overlaySettings.dimensionUnit;
 
@@ -634,7 +651,9 @@ export function App() {
         setIsCalibratingPlan(false);
         setCalibPoints([]);
         setHoverPoint(null);
-        showStatus('📏 Рулетка: кликни начална и крайна точка (стена, мебел или под).');
+        showStatus(
+          '📏 Рулетка: кликни начална и крайна точка (стена, мебел или под).'
+        );
       }
     },
     [showStatus]
@@ -707,7 +726,9 @@ export function App() {
       setCurrentSceneId(res.id);
       setSceneTitle(res.title);
       if (res.savedAsCopy) {
-        showStatus(`☁ Споделеният проект е запазен като твое копие „${res.title}“.`);
+        showStatus(
+          `☁ Споделеният проект е запазен като твое копие „${res.title}“.`
+        );
       } else {
         showStatus(`☁ Проектът „${res.title}“ е запазен в облака.`);
       }
@@ -727,7 +748,9 @@ export function App() {
       let targetSceneId = currentSceneId;
       if (!targetSceneId) {
         if (!checkProjectLimitBeforeCreate()) {
-          throw new Error('Достигнат е лимитът за брой проекти по Вашия план.');
+          throw new Error(
+            'Достигнат е лимитът за брой проекти по Вашия план.'
+          );
         }
         const saved = await saveScene({
           title: sceneTitle.trim() || 'Проект без име',
@@ -780,7 +803,11 @@ export function App() {
   const handleDeleteCloud = async (id: string) => {
     const target = cloudScenes.find((s) => s.id === id);
     const label = target?.title || sceneTitle || id;
-    if (!window.confirm(`Сигурни ли сте, че искате да изтриете проект „${label}“?`)) {
+    if (
+      !window.confirm(
+        `Сигурни ли сте, че искате да изтриете проект „${label}“?`
+      )
+    ) {
       return;
     }
     try {
@@ -827,6 +854,40 @@ export function App() {
 
     showStatus('Създадена е нова празна стая.');
   };
+
+  // Заснемане на 3D план или базов рендер с таван за AI
+  const handleCapture3D = useCallback(
+    async (req: RenderCaptureRequest): Promise<RenderCaptureResult> => {
+      if (!captureHandlerRef.current) {
+        throw new Error('3D изгледът все още не е готов за заснемане.');
+      }
+      return captureHandlerRef.current(req);
+    },
+    []
+  );
+
+  // Влизане в стаята от човешки ръст с включен таван
+  const handleEnterWalkthroughMode = useCallback(
+    (eyeHeightM: number, fovDeg: number) => {
+      setViewMode('3d');
+      setSceneState(
+        (curr) => ({
+          ...curr,
+          room: { ...curr.room, showCeiling: true },
+        }),
+        true
+      );
+      setWalkthroughRequest((prev) => ({
+        eyeHeightM,
+        fovDeg,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      showStatus(
+        '🚶 Влязохте в стаята с включен таван. Използвайте WASD / стрелки или мишката за ракурс.'
+      );
+    },
+    [setSceneState, showStatus]
+  );
 
   // Чертаене на стени по пода
   const handleFloorDrawClick = (pt: [number, number]) => {
@@ -934,8 +995,12 @@ export function App() {
               floorplan: curr.room.floorplan
                 ? {
                     ...curr.room.floorplan,
-                    widthM: Number((curr.room.floorplan.widthM * ratio).toFixed(2)),
-                    depthM: Number((curr.room.floorplan.depthM * ratio).toFixed(2)),
+                    widthM: Number(
+                      (curr.room.floorplan.widthM * ratio).toFixed(2)
+                    ),
+                    depthM: Number(
+                      (curr.room.floorplan.depthM * ratio).toFixed(2)
+                    ),
                   }
                 : null,
             },
@@ -1466,6 +1531,13 @@ export function App() {
           }
           setBomModalOpen(true);
         }}
+        onOpenExportRenderModal={() => {
+          if (!currentUser) {
+            setAuthModalOpen(true);
+            return;
+          }
+          setExportRenderModalOpen(true);
+        }}
         onOpenAdminPage={() => {
           window.history.pushState({}, '', '/admin');
           setIsAdminRoute(true);
@@ -1716,7 +1788,9 @@ export function App() {
                 return;
               }
               if (!canUseParametric) {
-                showStatus('🔒 Генераторът за гардероби и кухни изисква PRO план.');
+                showStatus(
+                  '🔒 Генераторът за гардероби и кухни изисква PRO план.'
+                );
                 return;
               }
               setEditingParametricObj(null);
@@ -1757,6 +1831,16 @@ export function App() {
             linkedVertexJoint={linkedVertexJoint}
             autoStraightenVertices={autoStraightenVertices}
             transformTool={transformTool}
+            walkthroughRequest={walkthroughRequest}
+            onCaptureBridgeReady={(handler) => {
+              captureHandlerRef.current = handler;
+            }}
+            onRoomCeilingToggle={(showCeiling) => {
+              setSceneState((curr) => ({
+                ...curr,
+                room: { ...curr.room, showCeiling },
+              }));
+            }}
             isDrawingWalls={isDrawingWalls}
             draftPoints={draftPoints}
             isDrawingFloorZone={isDrawingFloorZone}
@@ -1823,7 +1907,9 @@ export function App() {
             onDropTextureOnSurface={(target, textureId) => {
               const tex = textures.find((t) => t.id === textureId);
               if (tex?.isPremium && !canUsePremiumCatalog) {
-                showStatus(`🔒 Текстурата „${tex.name}“ изисква PRO абонамент.`);
+                showStatus(
+                  `🔒 Текстурата „${tex.name}“ изисква PRO абонамент.`
+                );
                 return;
               }
               handleSelectSurface(target, false);
@@ -2403,6 +2489,21 @@ export function App() {
           }}
         />
       </div>
+
+      {/* МОДАЛ ЗА ЕКСПОРТ (2D / 3D ПЛАН, БАЗОВ РЕНДЕР С ТАВАН ЗА AI И СПЕЦИФИКАЦИЯ) */}
+      {exportRenderModalOpen && (
+        <ExportRenderModal
+          projectTitle={sceneTitle}
+          room={room}
+          sceneObjects={sceneObjects}
+          models={models}
+          textures={textures}
+          onCapture3D={handleCapture3D}
+          onEnterWalkthroughMode={handleEnterWalkthroughMode}
+          onOpenFullBomModal={() => setBomModalOpen(true)}
+          onClose={() => setExportRenderModalOpen(false)}
+        />
+      )}
 
       {/* МОДАЛ ЗА ПАРАМЕТРИЧНИ МЕБЕЛИ (ГАРДЕРОБ / КУХНЯ) */}
       {parametricModalOpen && (

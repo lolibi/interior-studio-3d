@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Canvas, useThree } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ParametricFurnitureMesh } from './ParametricFurnitureMesh';
 import {
   Environment,
@@ -36,6 +36,10 @@ import type {
 import { RoomMesh } from './RoomMesh';
 import { SceneItemMesh } from './SceneItemMesh';
 import type { DiscoveredMaterialSlot } from './SceneItemMesh';
+import type {
+  RenderCaptureRequest,
+  RenderCaptureResult,
+} from './ExportRenderModal';
 
 export type ViewportCameraMode = '3d' | 'top';
 
@@ -44,6 +48,12 @@ export interface MeasurementRecord {
   start: [number, number];
   end: [number, number];
   distanceM: number;
+}
+
+export interface WalkthroughRequest {
+  eyeHeightM: number;
+  fovDeg: number;
+  seq: number;
 }
 
 interface Viewport3DProps {
@@ -63,6 +73,11 @@ interface Viewport3DProps {
   selectedFloorVertex?: SelectedFloorVertex | null;
   linkedVertexJoint?: boolean;
   autoStraightenVertices?: boolean;
+  walkthroughRequest?: WalkthroughRequest | null;
+  onCaptureBridgeReady?: (
+    handler: ((req: RenderCaptureRequest) => Promise<RenderCaptureResult>) | null
+  ) => void;
+  onRoomCeilingToggle?: (showCeiling: boolean) => void;
   onSelectWall?: (wallId: string | null) => void;
   onInlineUpdateWallLength?: (wallId: string, nextLengthM: number) => void;
   onSelectSurface?: (target: SurfaceTarget, additive: boolean) => void;
@@ -282,7 +297,6 @@ function resolveMeasurementSnap(
     }
   }
 
-  // 1. Приоритет: ъгли на стени или мебели
   let bestCornerDist = 0.14;
   let bestCorner: [number, number] | null = null;
   for (const c of cornerTargets) {
@@ -296,7 +310,6 @@ function resolveMeasurementSnap(
     return { point: bestCorner, snappedTo: 'corner' };
   }
 
-  // 2. Ако имаме начална точка, проверяваме дали потребителят тегли перпендикулярно (0° / 90° / 180° / -90°)
   let candX = rawX;
   let candZ = rawZ;
   if (anchorPt && !freeAngle) {
@@ -317,7 +330,6 @@ function resolveMeasurementSnap(
     }
   }
 
-  // 3. Прилепване към ръб на мебел или лице на стена
   let bestEdgeDist = 0.15;
   let bestEdge: { pt: [number, number]; kind: 'wall' | 'furniture' } | null = null;
   for (const seg of edgeSegments) {
@@ -331,7 +343,6 @@ function resolveMeasurementSnap(
     return { point: bestEdge.pt, snappedTo: bestEdge.kind };
   }
 
-  // 4. Стандартен грид през 1 см за прецизно мерене
   return {
     point: [
       Number((Math.round(candX * 100) / 100).toFixed(3)),
@@ -484,7 +495,6 @@ function MeasurementPlaneController({
         e.clientY - pointerDownPosRef.current.y
       );
       pointerDownPosRef.current = null;
-      // Ако потребителят е влачил мишката (върти камерата), не поставяме точка
       if (moveDist > 5) return;
 
       const snap = getFloorSnap(e.clientX, e.clientY, e.altKey);
@@ -571,13 +581,11 @@ function MeasurementPlaneController({
 
     return (
       <group key={key}>
-        {/* Основна измервателна линия */}
         <mesh position={[midX, yLevel, midZ]} rotation={[0, yaw, 0]}>
           <boxGeometry args={[len, 0.018, 0.018]} />
           <meshBasicMaterial color={lineColor} />
         </mesh>
 
-        {/* Начална точка и перпендикулярна засечка */}
         <mesh position={[p1[0], yLevel + 0.005, p1[1]]} rotation={[0, yaw, 0]}>
           <boxGeometry args={[0.016, 0.025, 0.16]} />
           <meshBasicMaterial color={lineColor} />
@@ -587,7 +595,6 @@ function MeasurementPlaneController({
           <meshBasicMaterial color={lineColor} />
         </mesh>
 
-        {/* Крайна точка и перпендикулярна засечка */}
         <mesh position={[p2[0], yLevel + 0.005, p2[1]]} rotation={[0, yaw, 0]}>
           <boxGeometry args={[0.016, 0.025, 0.16]} />
           <meshBasicMaterial color={lineColor} />
@@ -597,7 +604,6 @@ function MeasurementPlaneController({
           <meshBasicMaterial color={lineColor} />
         </mesh>
 
-        {/* Етикет с разстоянието */}
         <Html
           position={[midX, yLevel + 0.18, midZ]}
           center
@@ -655,12 +661,10 @@ function MeasurementPlaneController({
 
   return (
     <group>
-      {/* Запазени измервания */}
       {measurements.map((m) =>
         renderLine(m.start, m.end, m.id, false, () => onDeleteMeasurement(m.id))
       )}
 
-      {/* Индикатор на курсора при активна рулетка */}
       {isMeasuring && cursorSnap && (
         <group position={[cursorSnap.point[0], 0.05, cursorSnap.point[1]]}>
           <mesh>
@@ -683,7 +687,6 @@ function MeasurementPlaneController({
         </group>
       )}
 
-      {/* Фиксирана първа точка в очакване на втори клик */}
       {isMeasuring && startPt && !cursorSnap && (
         <mesh position={[startPt[0], 0.05, startPt[1]]}>
           <sphereGeometry args={[0.06, 16, 16]} />
@@ -691,13 +694,268 @@ function MeasurementPlaneController({
         </mesh>
       )}
 
-      {/* Жива линия между клик 1 и мишката */}
       {isMeasuring &&
         startPt &&
         cursorSnap &&
         renderLine(startPt, cursorSnap.point, 'active-measure-preview', true)}
     </group>
   );
+}
+
+function WalkthroughAndCaptureController({
+  room,
+  orbitRef,
+  walkthroughRequest,
+  onCaptureBridgeReady,
+  onRoomCeilingToggle,
+}: {
+  room: RoomConfig;
+  orbitRef: React.RefObject<OrbitControlsImpl | null>;
+  walkthroughRequest?: WalkthroughRequest | null;
+  onCaptureBridgeReady?: (
+    handler: ((req: RenderCaptureRequest) => Promise<RenderCaptureResult>) | null
+  ) => void;
+  onRoomCeilingToggle?: (showCeiling: boolean) => void;
+}) {
+  const { camera, gl, scene } = useThree();
+  const lastWalkSeqRef = useRef<number>(0);
+  const pressedKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!walkthroughRequest) return;
+    if (walkthroughRequest.seq === lastWalkSeqRef.current) return;
+    lastWalkSeqRef.current = walkthroughRequest.seq;
+
+    const polys = findClosedRoomPolygons(room.walls);
+    let cx = 0;
+    let cz = 0;
+    if (polys.length > 0 && polys[0].length > 0) {
+      cx = polys[0].reduce((a, p) => a + p[0], 0) / polys[0].length;
+      cz = polys[0].reduce((a, p) => a + p[1], 0) / polys[0].length;
+    }
+
+    const eyeY = Math.min(
+      Math.max(0.8, walkthroughRequest.eyeHeightM),
+      Math.max(1.2, room.ceilingHeightM - 0.25)
+    );
+    camera.position.set(cx, eyeY, cz + 1.8);
+    if (camera instanceof THREE.PerspectiveCamera) {
+      camera.fov = walkthroughRequest.fovDeg;
+      camera.updateProjectionMatrix();
+    }
+    if (orbitRef.current) {
+      orbitRef.current.target.set(cx, eyeY * 0.94, cz - 1.5);
+      orbitRef.current.update();
+    }
+  }, [walkthroughRequest, room.walls, room.ceilingHeightM, camera, orbitRef]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      pressedKeysRef.current.add(e.key.toLowerCase());
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      pressedKeysRef.current.delete(e.key.toLowerCase());
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, []);
+
+  useFrame((_, delta) => {
+    const keys = pressedKeysRef.current;
+    const stepSpeed = 2.5 * Math.min(delta, 0.05);
+    let dx = 0;
+    let dz = 0;
+    if (keys.has('w') || keys.has('arrowup')) dz -= stepSpeed;
+    if (keys.has('s') || keys.has('arrowdown')) dz += stepSpeed;
+    if (keys.has('a') || keys.has('arrowleft')) dx -= stepSpeed;
+    if (keys.has('d') || keys.has('arrowright')) dx += stepSpeed;
+
+    if (dx !== 0 || dz !== 0) {
+      const forward = new THREE.Vector3();
+      camera.getWorldDirection(forward);
+      forward.y = 0;
+      if (forward.lengthSq() > 1e-6) forward.normalize();
+      const right = new THREE.Vector3()
+        .crossVectors(forward, camera.up)
+        .normalize();
+      const move = new THREE.Vector3()
+        .addScaledVector(forward, -dz)
+        .addScaledVector(right, dx);
+
+      camera.position.add(move);
+      if (orbitRef.current) {
+        orbitRef.current.target.add(move);
+        orbitRef.current.update();
+      }
+    }
+  });
+
+  const renderDepthPassDataUrl = useCallback(
+    (targetCam: THREE.Camera): string | undefined => {
+      const prevOverride = scene.overrideMaterial;
+      const prevBg = scene.background;
+      const prevFog = scene.fog;
+      const depthMat = new THREE.MeshDepthMaterial({
+        depthPacking: THREE.BasicDepthPacking,
+      });
+      try {
+        scene.overrideMaterial = depthMat;
+        scene.background = new THREE.Color('#000000');
+        scene.fog = null;
+        gl.render(scene, targetCam);
+        return gl.domElement.toDataURL('image/png');
+      } catch {
+        return undefined;
+      } finally {
+        scene.overrideMaterial = prevOverride;
+        scene.background = prevBg;
+        scene.fog = prevFog;
+        depthMat.dispose();
+      }
+    },
+    [gl, scene]
+  );
+
+  const captureHandler = useCallback(
+    async (req: RenderCaptureRequest): Promise<RenderCaptureResult> => {
+      const prevCamPos = camera.position.clone();
+      const prevCamQuat = camera.quaternion.clone();
+      const prevFov =
+        camera instanceof THREE.PerspectiveCamera ? camera.fov : 45;
+      const prevCeiling = Boolean(room.showCeiling);
+      const prevBg = scene.background;
+      const ctrl = orbitRef.current;
+      const prevTarget = ctrl ? ctrl.target.clone() : new THREE.Vector3();
+
+      const polys = findClosedRoomPolygons(room.walls);
+      let cx = 0;
+      let cz = 0;
+      if (polys.length > 0 && polys[0].length > 0) {
+        cx = polys[0].reduce((a, p) => a + p[0], 0) / polys[0].length;
+        cz = polys[0].reduce((a, p) => a + p[1], 0) / polys[0].length;
+      }
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (const w of room.walls) {
+        minX = Math.min(minX, w.start[0], w.end[0]);
+        maxX = Math.max(maxX, w.start[0], w.end[0]);
+        minZ = Math.min(minZ, w.start[1], w.end[1]);
+        maxZ = Math.max(maxZ, w.start[1], w.end[1]);
+      }
+      const span = Number.isFinite(minX)
+        ? Math.max(4, Math.hypot(maxX - minX, maxZ - minZ))
+        : 6;
+
+      try {
+        if (req.mode === '3d-plan') {
+          onRoomCeilingToggle?.(false);
+          if (req.cameraPlacement === 'auto-center') {
+            const dist = Math.max(6.5, span * 1.15);
+            camera.position.set(
+              cx + dist * 0.55,
+              dist * 0.92,
+              cz + dist * 0.65
+            );
+            if (camera instanceof THREE.PerspectiveCamera) {
+              camera.fov = 42;
+              camera.updateProjectionMatrix();
+            }
+            if (ctrl) {
+              ctrl.target.set(cx, 0.3, cz);
+              ctrl.update();
+            } else {
+              camera.lookAt(cx, 0.3, cz);
+            }
+          }
+          scene.background = new THREE.Color(
+            req.backgroundStyle === 'studio-light' ? '#eef2f6' : '#0b1120'
+          );
+        } else {
+          onRoomCeilingToggle?.(true);
+          if (req.cameraPlacement === 'auto-center') {
+            const eyeY = Math.min(
+              Math.max(0.8, req.eyeHeightM),
+              Math.max(1.2, room.ceilingHeightM - 0.25)
+            );
+            const yawRad = (req.yawDeg * Math.PI) / 180;
+            const tx = cx + Math.sin(yawRad) * 2.8;
+            const tz = cz - Math.cos(yawRad) * 2.8;
+
+            camera.position.set(cx, eyeY, cz);
+            if (camera instanceof THREE.PerspectiveCamera) {
+              camera.fov = req.fovDeg;
+              camera.updateProjectionMatrix();
+            }
+            if (ctrl) {
+              ctrl.target.set(tx, eyeY * 0.94, tz);
+              ctrl.update();
+            } else {
+              camera.lookAt(tx, eyeY * 0.94, tz);
+            }
+          } else if (camera instanceof THREE.PerspectiveCamera) {
+            camera.fov = req.fovDeg;
+            camera.updateProjectionMatrix();
+          }
+          scene.background = new THREE.Color('#1e293b');
+        }
+
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
+
+        gl.render(scene, camera);
+        const colorDataUrl = gl.domElement.toDataURL('image/png');
+
+        let depthDataUrl: string | undefined;
+        if (req.mode === 'ai-render' && req.includeDepthMap) {
+          depthDataUrl = renderDepthPassDataUrl(camera);
+        }
+
+        return { colorDataUrl, depthDataUrl };
+      } finally {
+        camera.position.copy(prevCamPos);
+        camera.quaternion.copy(prevCamQuat);
+        if (camera instanceof THREE.PerspectiveCamera) {
+          camera.fov = prevFov;
+          camera.updateProjectionMatrix();
+        }
+        if (ctrl) {
+          ctrl.target.copy(prevTarget);
+          ctrl.update();
+        }
+        scene.background = prevBg;
+        onRoomCeilingToggle?.(prevCeiling);
+        gl.render(scene, camera);
+      }
+    },
+    [
+      camera,
+      gl,
+      onRoomCeilingToggle,
+      orbitRef,
+      renderDepthPassDataUrl,
+      room.ceilingHeightM,
+      room.showCeiling,
+      room.walls,
+      scene,
+    ]
+  );
+
+  useEffect(() => {
+    onCaptureBridgeReady?.(captureHandler);
+    return () => onCaptureBridgeReady?.(null);
+  }, [captureHandler, onCaptureBridgeReady]);
+
+  return null;
 }
 
 export function Viewport3D({
@@ -717,6 +975,9 @@ export function Viewport3D({
   selectedFloorVertex = null,
   linkedVertexJoint = true,
   autoStraightenVertices = true,
+  walkthroughRequest = null,
+  onCaptureBridgeReady,
+  onRoomCeilingToggle,
   onSelectWall,
   onInlineUpdateWallLength,
   onSelectSurface,
@@ -912,6 +1173,7 @@ export function Viewport3D({
     <Canvas
       shadows
       dpr={[1, 2]}
+      gl={{ preserveDrawingBuffer: true }}
       style={{ cursor: isMeasuring ? 'crosshair' : undefined }}
       onPointerMissed={() => {
         setEditingDimWallId(null);
@@ -929,6 +1191,14 @@ export function Viewport3D({
       <color attach="background" args={['#0b1120']} />
 
       <FloorDropProjector onDropCatalogModel={onDropCatalogModel} />
+
+      <WalkthroughAndCaptureController
+        room={room}
+        orbitRef={orbitRef}
+        walkthroughRequest={walkthroughRequest}
+        onCaptureBridgeReady={onCaptureBridgeReady}
+        onRoomCeilingToggle={onRoomCeilingToggle}
+      />
 
       <MeasurementPlaneController
         isMeasuring={isMeasuring}
@@ -963,7 +1233,7 @@ export function Viewport3D({
         />
       )}
 
-      <ambientLight intensity={0.65} />
+      <ambientLight intensity={room.showCeiling ? 0.8 : 0.65} />
       <directionalLight
         position={[6, 9, 5]}
         intensity={1.35}
@@ -1077,7 +1347,6 @@ export function Viewport3D({
         onCalibFloorClick={isGuest ? undefined : onCalibFloorClick}
       />
 
-      {/* ПОСТОЯННИ КОТИ НА СТЕНИТЕ (С ДИРЕКТНА РЕДАКЦИЯ ПРИ КЛИК САМО ЗА ЛОГНАТИ) */}
       {persistentWallDimensions.map((dim) => {
         const isSelected = !isGuest && selectedWallId === dim.wallId;
         const isEditing = !isGuest && editingDimWallId === dim.wallId;
@@ -1174,7 +1443,6 @@ export function Viewport3D({
         );
       })}
 
-      {/* АВТОМАТИЧНИ КВАДРАТУРИ (М²) НА СТАИТЕ */}
       {roomAreaLabels.map((lbl) => (
         <Html
           key={lbl.key}
@@ -1210,7 +1478,6 @@ export function Viewport3D({
         </Html>
       ))}
 
-      {/* АКТИВНИ КОТИ ПРИ ЧЕРТАНЕ */}
       {liveDimensionBadges.map((badge) => {
         const cm = Math.round(badge.lengthM * 100);
         return (

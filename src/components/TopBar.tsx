@@ -34,6 +34,7 @@ export interface TopBarProps {
   onToggleDrawFloorZone: () => void;
   onToggleRoomPanel: () => void;
   onOpenBomModal: () => void;
+  onOpenExportRenderModal?: () => void;
   onOpenAdminPage: () => void;
   onOpenAuthModal: () => void;
   onLogout: () => void;
@@ -75,6 +76,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleDrawFloorZone,
   onToggleRoomPanel,
   onOpenBomModal,
+  onOpenExportRenderModal,
   onOpenAdminPage,
   onOpenAuthModal,
   onLogout,
@@ -250,6 +252,27 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           📋 Спецификация
         </button>
+
+        {onOpenExportRenderModal && (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              if (isGuest) {
+                onOpenAuthModal();
+                return;
+              }
+              onOpenExportRenderModal();
+            }}
+            title={
+              isGuest
+                ? 'Влезте в профил за експорт и 3D рендер'
+                : 'Експорт на 2D/3D план и базов рендер с таван за AI'
+            }
+          >
+            {isGuest ? '🔒 Експорт / Рендер' : '📤 Експорт / Рендер'}
+          </button>
+        )}
 
         <div className="divider-v" />
 
