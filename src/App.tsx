@@ -51,7 +51,11 @@ import {
   uploadFloorplanFile,
 } from './utils/apiClient';
 import type { CloudSceneListItem } from './utils/apiClient';
-import { isPlanAllowed } from './utils/permissions';
+import {
+  canCreateNewProject,
+  getMaxProjectsForUser,
+  isPlanAllowed,
+} from './utils/permissions';
 import { useHistoryState } from './hooks/useHistoryState';
 import { TopBar } from './components/TopBar';
 import { CatalogDrawer } from './components/CatalogDrawer';
@@ -636,10 +640,60 @@ export function App() {
     [showStatus]
   );
 
+  // Проверка дали записът ще създаде нов собствен проект и дали е в лимита на плана
+  const checkProjectLimitBeforeCreate = useCallback((): boolean => {
+    if (!currentUser) return false;
+    const activeScene = currentSceneId
+      ? cloudScenes.find((s) => s.id === currentSceneId)
+      : undefined;
+
+    const willCreateNewOwnedScene =
+      !currentSceneId ||
+      Boolean(
+        activeScene &&
+          activeScene.userId !== currentUser.id &&
+          !activeScene.isTeamProject
+      );
+
+    if (!willCreateNewOwnedScene) return true;
+
+    const ownProjectsCount = cloudScenes.filter(
+      (s) => s.userId === currentUser.id
+    ).length;
+
+    if (
+      !canCreateNewProject(
+        currentUser,
+        systemSettings?.planConfigs,
+        ownProjectsCount
+      )
+    ) {
+      const max = getMaxProjectsForUser(
+        currentUser,
+        systemSettings?.planConfigs
+      );
+      showStatus(
+        `🔒 Достигнахте лимита от ${max} проекта за Вашия план (${ownProjectsCount}/${max}). Изтрийте стар проект или надградете плана си.`
+      );
+      return false;
+    }
+
+    return true;
+  }, [
+    currentUser,
+    currentSceneId,
+    cloudScenes,
+    systemSettings?.planConfigs,
+    showStatus,
+  ]);
+
   // Облачно запазване, споделяне, зареждане и изтриване
   const handleSaveCloud = async () => {
     if (!currentUser) {
       setAuthModalOpen(true);
+      return;
+    }
+    if (!checkProjectLimitBeforeCreate()) {
       return;
     }
     try {
@@ -672,6 +726,9 @@ export function App() {
     try {
       let targetSceneId = currentSceneId;
       if (!targetSceneId) {
+        if (!checkProjectLimitBeforeCreate()) {
+          throw new Error('Достигнат е лимитът за брой проекти по Вашия план.');
+        }
         const saved = await saveScene({
           title: sceneTitle.trim() || 'Проект без име',
           objects: sceneObjects,
@@ -751,6 +808,23 @@ export function App() {
     setSelectedStandaloneOpeningId(null);
     setSelectedFloorZoneId(null);
     setSelectedSurfaces([]);
+
+    if (currentUser) {
+      const ownCount = cloudScenes.filter(
+        (s) => s.userId === currentUser.id
+      ).length;
+      const max = getMaxProjectsForUser(
+        currentUser,
+        systemSettings?.planConfigs
+      );
+      if (Number.isFinite(max) && ownCount >= max) {
+        showStatus(
+          `⚠️ Нова празна стая. Внимание: достигнали сте лимита от ${ownCount}/${max} облачни проекта.`
+        );
+        return;
+      }
+    }
+
     showStatus('Създадена е нова празна стая.');
   };
 

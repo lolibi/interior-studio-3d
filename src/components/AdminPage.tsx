@@ -27,6 +27,7 @@ import type {
 import {
   adminAddUserCredits,
   adminCreateUser,
+  adminDeleteScene,
   adminDeleteUser,
   adminUpdateUser,
   addTeamCredits,
@@ -42,6 +43,7 @@ import {
   fetchModels,
   fetchTeams,
   fetchTextures,
+  listScenes,
   manageTeamMember,
   saveCategory,
   updateModel,
@@ -66,6 +68,7 @@ type AdminSection =
   | 'dashboard'
   | 'models'
   | 'textures'
+  | 'projects'
   | 'users'
   | 'teams'
   | 'settings';
@@ -82,6 +85,19 @@ export interface AdminPageProps {
 interface DetectedGlbMaterialItem {
   name: string;
   colorHex: string;
+}
+
+interface AdminSceneItem {
+  id: string;
+  title: string;
+  userId?: string | null;
+  teamId?: string | null;
+  ownerName?: string | null;
+  ownerEmail?: string | null;
+  isShared?: boolean;
+  isTeamProject?: boolean;
+  sharedByName?: string | null;
+  updatedAt: string;
 }
 
 const COLOR_PRESETS = [
@@ -336,6 +352,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [stats, setStats] = useState<AdminDashboardStats | null>(null);
   const [models, setModels] = useState<CatalogModel[]>([]);
   const [textures, setTextures] = useState<CatalogTexture[]>([]);
+  const [scenes, setScenes] = useState<AdminSceneItem[]>([]);
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [teams, setTeams] = useState<AdminTeam[]>([]);
 
@@ -412,6 +429,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [tIsActive, setTIsActive] = useState(true);
   const [tIsPremium, setTIsPremium] = useState(false);
 
+  // Филтри и пагинация за ПРОЕКТИ (SCENES)
+  const [pSearch, setPSearch] = useState('');
+  const [pOwnerFilter, setPOwnerFilter] = useState('all');
+  const [pTeamFilter, setPTeamFilter] = useState<'all' | 'team' | 'personal'>('all');
+  const [pPage, setPPage] = useState(1);
+  const [pPageSize, setPPageSize] = useState(24);
+
   // Потребители и кредити
   const [newUserName, setNewUserName] = useState('');
   const [newUserEmail, setNewUserEmail] = useState('');
@@ -478,14 +502,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       }
 
       if (canManageUsers) {
-        const [dashStats, userList, teamList] = await Promise.all([
+        const [dashStats, userList, teamList, sceneList] = await Promise.all([
           fetchAdminDashboard(),
           fetchAdminUsers(),
           fetchTeams(),
+          listScenes().catch(() => []),
         ]);
         setStats(dashStats);
         setUsers(userList);
         setTeams(teamList);
+        setScenes(Array.isArray(sceneList) ? (sceneList as AdminSceneItem[]) : []);
         if (!newTeamOwnerId && userList.length > 0) {
           setNewTeamOwnerId(userList[0].id);
         }
@@ -739,6 +765,87 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   useEffect(() => {
     setTPage(1);
   }, [tSearch, tCategory, tColor, tFinish, tAccess, tStatus, tPageSize]);
+
+  // Проекти (Scenes): филтри, сортиране и пагинация
+  const teamNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    teams.forEach((t) => map.set(t.id, t.name));
+    return map;
+  }, [teams]);
+
+  const sceneOwnerOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    scenes.forEach((s) => {
+      if (s.userId) {
+        const label = s.ownerName
+          ? `${s.ownerName}${s.ownerEmail ? ` (${s.ownerEmail})` : ''}`
+          : s.ownerEmail || s.userId;
+        map.set(s.userId, label);
+      }
+    });
+    return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
+  }, [scenes]);
+
+  const filteredScenes = useMemo(() => {
+    const q = pSearch.trim().toLowerCase();
+    return scenes.filter((s) => {
+      if (pOwnerFilter !== 'all' && (s.userId || '') !== pOwnerFilter) return false;
+      if (pTeamFilter === 'team' && !s.teamId) return false;
+      if (pTeamFilter === 'personal' && Boolean(s.teamId)) return false;
+
+      if (q) {
+        const teamLabel = s.teamId ? teamNameById.get(s.teamId) || s.teamId : '';
+        const hay = [
+          s.title,
+          s.id,
+          s.ownerName || '',
+          s.ownerEmail || '',
+          s.userId || '',
+          teamLabel,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [scenes, pSearch, pOwnerFilter, pTeamFilter, teamNameById]);
+
+  const pTotalPages = Math.max(1, Math.ceil(filteredScenes.length / pPageSize));
+  const pSafePage = Math.min(pPage, pTotalPages);
+  const pagedScenes = useMemo(() => {
+    const start = (pSafePage - 1) * pPageSize;
+    return filteredScenes.slice(start, start + pPageSize);
+  }, [filteredScenes, pSafePage, pPageSize]);
+
+  useEffect(() => {
+    setPPage(1);
+  }, [pSearch, pOwnerFilter, pTeamFilter, pPageSize]);
+
+  const handleDeleteScene = async (s: AdminSceneItem) => {
+    const ownerInfo = s.ownerName || s.ownerEmail || 'неизвестен потребител';
+    if (
+      !window.confirm(
+        `Да изтрия ли безвъзвратно проекта „${s.title}“ (ID: ${s.id}, собственик: ${ownerInfo})?`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await adminDeleteScene(s.id);
+      setScenes((prev) => prev.filter((item) => item.id !== s.id));
+      await loadAllAdminData();
+      showToast('success', `Проектът „${s.title}“ е изтрит.`);
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Грешка при изтриване на проекта.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   // Категории: CRUD
   const activeScope: 'model' | 'texture' =
@@ -1284,6 +1391,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             <>
               <button
                 type="button"
+                className={`btn ${section === 'projects' ? 'btn-active' : ''}`}
+                style={{ justifyContent: 'flex-start', padding: '9px 12px', fontSize: '12.5px' }}
+                onClick={() => {
+                  setShowCategoryManager(false);
+                  setSection('projects');
+                }}
+              >
+                🏠 Проекти ({scenes.length})
+              </button>
+
+              <button
+                type="button"
                 className={`btn ${section === 'users' ? 'btn-active' : ''}`}
                 style={{ justifyContent: 'flex-start', padding: '9px 12px', fontSize: '12.5px' }}
                 onClick={() => {
@@ -1422,7 +1541,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               <div style={panelCardStyle}>
                 <div style={{ fontSize: '11px', color: '#94a3b8' }}>Облачни проекти в БД</div>
                 <div style={{ fontSize: '20px', fontWeight: 700, marginTop: '4px' }}>
-                  {stats?.totalScenes ?? 0}
+                  {stats?.totalScenes ?? scenes.length}
                 </div>
               </div>
               <div style={panelCardStyle}>
@@ -1440,14 +1559,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             </div>
 
             <div style={panelCardStyle}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
                 <h3 style={{ margin: 0, fontSize: '14px' }}>Бързи действия</h3>
-                <div style={{ display: 'flex', gap: '8px' }}>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <button type="button" className="btn btn-active" onClick={() => setSection('models')}>
                     + Добави 3D модел
                   </button>
                   <button type="button" className="btn" onClick={() => setSection('textures')}>
                     + Добави текстура
+                  </button>
+                  <button type="button" className="btn" onClick={() => setSection('projects')}>
+                    Преглед на проекти ({scenes.length})
                   </button>
                   <button type="button" className="btn" onClick={() => setSection('users')}>
                     Преглед на потребители
@@ -2924,7 +3046,189 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         )}
 
         {/* =====================================================================
-            4. ПОТРЕБИТЕЛИ, РОЛИ, ПЛАНОВЕ И AI КРЕДИТИ
+            4. ОБЛАЧНИ ПРОЕКТИ НА ПОТРЕБИТЕЛИТЕ (SCENES)
+            ===================================================================== */}
+        {section === 'projects' && canManageUsers && (
+          <>
+            <div>
+              <h1 style={{ margin: 0, fontSize: '20px' }}>Облачни проекти на потребителите</h1>
+              <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#94a3b8' }}>
+                Показани <strong>{pagedScenes.length}</strong> от <strong>{filteredScenes.length}</strong> филтрирани (общо в базата: {scenes.length})
+              </p>
+            </div>
+
+            {/* ФИЛТРИ ЗА ПРОЕКТИ */}
+            <div style={panelCardStyle}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                <strong style={{ fontSize: '13px' }}>🔍 Търсене и филтриране на проекти</strong>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ fontSize: '11.5px', padding: '4px 10px' }}
+                  onClick={() => {
+                    setPSearch('');
+                    setPOwnerFilter('all');
+                    setPTeamFilter('all');
+                  }}
+                >
+                  Изчисти филтрите
+                </button>
+              </div>
+
+              <div style={grid4Style}>
+                <div style={fieldStyle}>
+                  <label style={labelStyle}>Търсене (име на проект, ID, собственик)</label>
+                  <input
+                    type="text"
+                    className="input-control"
+                    value={pSearch}
+                    onChange={(e) => setPSearch(e.target.value)}
+                    placeholder="напр. Апартамент, scn_..., имейл..."
+                  />
+                </div>
+
+                <div style={fieldStyle}>
+                  <label style={labelStyle}>Собственик (потребител)</label>
+                  <select
+                    className="input-control"
+                    value={pOwnerFilter}
+                    onChange={(e) => setPOwnerFilter(e.target.value)}
+                  >
+                    <option value="all">Всички потребители</option>
+                    {sceneOwnerOptions.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={fieldStyle}>
+                  <label style={labelStyle}>Принадлежност / Тип</label>
+                  <select
+                    className="input-control"
+                    value={pTeamFilter}
+                    onChange={(e) => setPTeamFilter(e.target.value as 'all' | 'team' | 'personal')}
+                  >
+                    <option value="all">Всички (Лични + Екипни)</option>
+                    <option value="personal">Само лични проекти</option>
+                    <option value="team">Само екипни проекти</option>
+                  </select>
+                </div>
+
+                <div style={fieldStyle}>
+                  <label style={labelStyle}>На страница</label>
+                  <select
+                    className="input-control"
+                    value={String(pPageSize)}
+                    onChange={(e) => setPPageSize(Number(e.target.value))}
+                  >
+                    <option value="24">24 проекта</option>
+                    <option value="48">48 проекта</option>
+                    <option value="96">96 проекта</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* ТАБЛИЦА С ПРОЕКТИ + ПАГИНАЦИЯ */}
+            <div style={panelCardStyle}>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={tableStyle}>
+                  <thead>
+                    <tr>
+                      <th style={thStyle}>Проект / ID</th>
+                      <th style={thStyle}>Собственик</th>
+                      <th style={thStyle}>Тип / Екип</th>
+                      <th style={thStyle}>Последна промяна</th>
+                      <th style={thStyle}>Действия</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedScenes.map((s) => {
+                      const teamLabel = s.teamId
+                        ? teamNameById.get(s.teamId) || s.teamId
+                        : null;
+                      return (
+                        <tr key={s.id}>
+                          <td style={tdStyle}>
+                            <div style={{ fontWeight: 600 }}>{s.title}</div>
+                            <div style={{ fontSize: '11px', color: '#64748b' }}>
+                              <code>{s.id}</code>
+                            </div>
+                          </td>
+                          <td style={tdStyle}>
+                            <div style={{ fontWeight: 500 }}>
+                              {s.ownerName || 'Неизвестен потребител'}
+                            </div>
+                            <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                              {s.ownerEmail || s.userId || '—'}
+                            </div>
+                          </td>
+                          <td style={tdStyle}>
+                            {teamLabel ? (
+                              <span style={{ color: '#a78bfa', fontWeight: 600 }}>
+                                🏢 Екипен ({teamLabel})
+                              </span>
+                            ) : (
+                              <span style={{ color: '#94a3b8' }}>👤 Личен проект</span>
+                            )}
+                          </td>
+                          <td style={tdStyle}>{s.updatedAt}</td>
+                          <td style={tdStyle}>
+                            <button
+                              type="button"
+                              className="btn"
+                              style={{ padding: '4px 8px', fontSize: '11.5px', color: '#fda4af' }}
+                              disabled={busy}
+                              onClick={() => handleDeleteScene(s)}
+                            >
+                              Изтрий
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {pagedScenes.length === 0 && (
+                      <tr>
+                        <td colSpan={5} style={{ ...tdStyle, textAlign: 'center', color: '#94a3b8', padding: '20px' }}>
+                          Няма намерени проекти по избраните филтри.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '12px', fontSize: '12px' }}>
+                <span>
+                  Страница <strong>{pSafePage}</strong> от <strong>{pTotalPages}</strong>
+                </span>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={pSafePage <= 1}
+                    onClick={() => setPPage((p) => Math.max(1, p - 1))}
+                  >
+                    ← Предишна
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={pSafePage >= pTotalPages}
+                    onClick={() => setPPage((p) => Math.min(pTotalPages, p + 1))}
+                  >
+                    Следваща →
+                  </button>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* =====================================================================
+            5. ПОТРЕБИТЕЛИ, РОЛИ, ПЛАНОВЕ И AI КРЕДИТИ
             ===================================================================== */}
         {section === 'users' && canManageUsers && (
           <>
@@ -3201,7 +3505,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         )}
 
         {/* =====================================================================
-            5. ЕКИПИ И АГЕНЦИИ
+            6. ЕКИПИ И АГЕНЦИИ
             ===================================================================== */}
         {section === 'teams' && canManageUsers && (
           <>
@@ -3403,7 +3707,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         )}
 
         {/* =====================================================================
-            6. ПЛАНОВЕ И СИСТЕМНИ НАСТРОЙКИ
+            7. ПЛАНОВЕ И СИСТЕМНИ НАСТРОЙКИ
             ===================================================================== */}
         {section === 'settings' && canManageSettings && draftPlans && (
           <>

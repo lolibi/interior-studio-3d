@@ -53,3 +53,25 @@ export function isPlanAllowed(
   if (!cfg) return user.planLevel !== 'free';
   return Boolean(cfg[flag]);
 }
+
+export function getMaxProjectsForUser(
+  user: AuthUser | null,
+  configs: PlanConfigMap | null | undefined
+): number {
+  if (!user || user.status !== 'active') return 0;
+  if (user.role === 'admin' || user.role === 'super_admin') return Infinity;
+  const cfg = configs?.[user.planLevel];
+  if (cfg && typeof cfg.maxProjects === 'number') {
+    return cfg.maxProjects;
+  }
+  return user.planLevel === 'free' ? 2 : 5;
+}
+
+export function canCreateNewProject(
+  user: AuthUser | null,
+  configs: PlanConfigMap | null | undefined,
+  currentOwnProjectsCount: number
+): boolean {
+  const max = getMaxProjectsForUser(user, configs);
+  return currentOwnProjectsCount < max;
+}

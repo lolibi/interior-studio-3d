@@ -144,12 +144,15 @@ function apply9SliceToOpeningMeshes(
 
   const marginX = Math.min(0.14, baseW * 0.25);
   const marginYBottom =
-    openingKind === 'door' ? Math.min(0.03, baseH * 0.05) : Math.min(0.14, baseH * 0.22);
+    openingKind === 'door'
+      ? Math.min(0.03, baseH * 0.05)
+      : Math.min(0.14, baseH * 0.22);
   const marginYTop = Math.min(0.14, baseH * 0.22);
   const marginZ = Math.min(0.035, baseD * 0.3);
 
   for (const entry of backups) {
-    const posAttr = entry.mesh.geometry.attributes.position as THREE.BufferAttribute;
+    const posAttr = entry.mesh.geometry.attributes
+      .position as THREE.BufferAttribute;
     if (!posAttr) continue;
     const arr = posAttr.array as Float32Array;
     const src = entry.basePositions;
@@ -227,6 +230,9 @@ export function SceneItemMesh({
   const originalBackupRef = useRef<MaterialBackupMap>(new Map());
   const baseDiscoveredSlotsRef = useRef<DiscoveredMaterialSlot[]>([]);
   const bakedVerticesRef = useRef<BakedMeshVertexBackup[]>([]);
+  const onMaterialsDiscoveredRef = useRef(onMaterialsDiscovered);
+  onMaterialsDiscoveredRef.current = onMaterialsDiscovered;
+
   const openingScaleRef = useRef<[number, number, number]>([
     Math.abs(item.scale[0] || 1),
     Math.abs(item.scale[1] || 1),
@@ -241,6 +247,7 @@ export function SceneItemMesh({
   const targetD = Math.max(0.01, (safeDims.depth || 100) / 100);
 
   const canSnapToWall = WALL_SNAP_CATEGORIES.includes(model.category);
+  const slotLabelsSignature = JSON.stringify(model.materialSlotLabels ?? {});
 
   // Зареждане на .glb файла от сървъра и приравняване към базовите размери на кота Y = 0
   useEffect(() => {
@@ -299,7 +306,8 @@ export function SceneItemMesh({
             clonedGeom.applyMatrix4(mesh.matrixWorld);
             mesh.geometry = clonedGeom;
 
-            const posAttr = clonedGeom.attributes.position as THREE.BufferAttribute;
+            const posAttr = clonedGeom.attributes
+              .position as THREE.BufferAttribute;
             if (posAttr) {
               vertexBackups.push({
                 mesh,
@@ -357,7 +365,6 @@ export function SceneItemMesh({
 
         const wrapper = new THREE.Group();
         if (openingKind) {
-          // Тъй като матриците вече са приложени директно в геометрията за 9-slice, нулираме локалните трансформации
           rawScene.traverse((child) => {
             child.position.set(0, 0, 0);
             child.rotation.set(0, 0, 0);
@@ -385,8 +392,8 @@ export function SceneItemMesh({
         wrapper.add(rawScene);
         setLoadedScene(wrapper);
 
-        if (onMaterialsDiscovered) {
-          onMaterialsDiscovered(
+        if (onMaterialsDiscoveredRef.current) {
+          onMaterialsDiscoveredRef.current(
             item.instanceId,
             applySlotDisplayLabels(discoveredSlots, model.materialSlotLabels)
           );
@@ -407,19 +414,22 @@ export function SceneItemMesh({
     };
   }, [model.glbUrl, targetW, targetH, targetD, openingKind]);
 
-  // Обновяване на имената на слотовете при промяна в каталога без повторно зареждане на .glb
+  // Обновяване на имената на слотовете само при реална промяна в преводите от каталога
   useEffect(() => {
-    if (!onMaterialsDiscovered || baseDiscoveredSlotsRef.current.length === 0) {
+    if (
+      !onMaterialsDiscoveredRef.current ||
+      baseDiscoveredSlotsRef.current.length === 0
+    ) {
       return;
     }
-    onMaterialsDiscovered(
+    onMaterialsDiscoveredRef.current(
       item.instanceId,
       applySlotDisplayLabels(
         baseDiscoveredSlotsRef.current,
         model.materialSlotLabels
       )
     );
-  }, [item.instanceId, model.materialSlotLabels, onMaterialsDiscovered]);
+  }, [item.instanceId, slotLabelsSignature]);
 
   // Прилагане на сменените цветове / PBR текстури по частите на модела
   useEffect(() => {
@@ -453,8 +463,10 @@ export function SceneItemMesh({
           for (const mat of mats) {
             mat.map = texClone;
             mat.color.set(ov?.color || '#ffffff');
-            mat.roughness = ov?.roughness ?? texMeta.roughness ?? backup.roughness;
-            mat.metalness = ov?.metalness ?? texMeta.metalness ?? backup.metalness;
+            mat.roughness =
+              ov?.roughness ?? texMeta.roughness ?? backup.roughness;
+            mat.metalness =
+              ov?.metalness ?? texMeta.metalness ?? backup.metalness;
             mat.needsUpdate = true;
           }
         });
@@ -556,7 +568,6 @@ export function SceneItemMesh({
           groupObj.position.z = match.position[2];
           groupObj.rotation.y = match.rotationY;
 
-          // Касата автоматично приема дебелината на стената + 2.4 см (по 1.2 см от всяка страна)
           const targetCasingDepthM = match.wallThicknessM + 0.024;
           sz = Math.max(0.2, targetCasingDepthM / targetD);
         }
@@ -575,7 +586,6 @@ export function SceneItemMesh({
         );
       }
 
-      // При влачене с TransformControls в режим 'scale', запазваме groupObj.scale докато трае drag-а, за да не подскача гизмото
       if (transformTool !== 'scale' || !isDraggingRef.current) {
         openingScaleRef.current = [sx, sy, sz];
         groupObj.scale.set(1 * mirrorSign, 1, 1);

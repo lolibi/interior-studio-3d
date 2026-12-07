@@ -621,9 +621,11 @@ export interface CloudSceneListItem {
   id: string;
   title: string;
   userId?: string | null;
+  teamId?: string | null;
   ownerName?: string | null;
   ownerEmail?: string | null;
   isShared?: boolean;
+  isTeamProject?: boolean;
   sharedByName?: string | null;
   updatedAt?: string;
 }
@@ -706,4 +708,62 @@ export async function adminDeleteScene(id: string, adminPassword?: string): Prom
     body: JSON.stringify({ id }),
   });
   await parseJsonResponse(res, 'Неуспешно изтриване на проект.');
+}
+
+// ============================================================================
+// АДМИН ПРОЕКТИ И AI КРЕДИТИ
+// ============================================================================
+
+export interface AdminSceneListItem {
+  id: string;
+  title: string;
+  userId: string | null;
+  ownerName: string | null;
+  ownerEmail: string | null;
+  teamId: string | null;
+  teamName: string | null;
+  sizeKb: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function fetchAdminScenes(
+  adminPassword?: string
+): Promise<AdminSceneListItem[]> {
+  const res = await fetch(buildUrl('admin_list_scenes'), {
+    method: 'GET',
+    headers: buildHeaders(adminPassword, false),
+  });
+  const data = await parseJsonResponse<{ ok: boolean; scenes?: AdminSceneListItem[] }>(
+    res,
+    'Неуспешно зареждане на всички проекти.'
+  );
+  return Array.isArray(data.scenes) ? data.scenes : [];
+}
+
+export interface ConsumeAiCreditsResult {
+  usage: {
+    deductedPersonal: number;
+    deductedTeam: number;
+    remainingPersonal: number;
+    remainingTotal?: number;
+  };
+  user: AuthUser | null;
+}
+
+export async function consumeAiCreditsApi(payload: {
+  cost: number;
+  reason?: string;
+}): Promise<ConsumeAiCreditsResult> {
+  const res = await fetch(buildUrl('consume_ai_credits'), {
+    method: 'POST',
+    headers: buildHeaders(undefined, true),
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonResponse<{
+    ok: boolean;
+    usage: ConsumeAiCreditsResult['usage'];
+    user: AuthUser | null;
+  }>(res, 'Неуспешно отчисляване на AI кредити.');
+  return { usage: data.usage, user: data.user };
 }
