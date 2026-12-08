@@ -159,6 +159,190 @@ function computePolygonCentroid(pts: [number, number][]): [number, number] {
   return [sx / pts.length, sz / pts.length];
 }
 
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function composite2DTexturedAnnotations(
+  baseCanvas: HTMLCanvasElement,
+  room: RoomConfig,
+  unit: 'm' | 'cm',
+  orthoParams: {
+    boundsCx: number;
+    boundsCz: number;
+    halfW: number;
+    halfH: number;
+  },
+  options: {
+    showRoomAreas: boolean;
+    showWallDimensions: boolean;
+    backgroundStyle: 'studio-light' | 'dark-slate';
+  }
+): string {
+  const out = document.createElement('canvas');
+  out.width = baseCanvas.width;
+  out.height = baseCanvas.height;
+  const ctx = out.getContext('2d');
+  if (!ctx) return baseCanvas.toDataURL('image/png');
+
+  ctx.drawImage(baseCanvas, 0, 0);
+
+  const { boundsCx, boundsCz, halfW, halfH } = orthoParams;
+  const isLight = options.backgroundStyle === 'studio-light';
+  const uiScale = Math.max(1, out.width / 1200);
+
+  const worldToPixel = (wx: number, wz: number): [number, number] => {
+    const px = ((wx - boundsCx) / (2 * halfW) + 0.5) * out.width;
+    const py = ((wz - boundsCz) / (2 * halfH) + 0.5) * out.height;
+    return [px, py];
+  };
+
+  // 1. Размери на стените
+  if (options.showWallDimensions) {
+    const fontSize = Math.round(13 * uiScale);
+    ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (const w of room.walls) {
+      const len = getWallLengthM(w);
+      if (len < 0.15) continue;
+
+      const dx = w.end[0] - w.start[0];
+      const dz = w.end[1] - w.start[1];
+      const nx = -dz / len;
+      const nz = dx / len;
+      const offset = (w.thicknessM || 0.15) / 2 + 0.24;
+
+      const wx = (w.start[0] + w.end[0]) / 2 + nx * offset;
+      const wz = (w.start[1] + w.end[1]) / 2 + nz * offset;
+      const [px, py] = worldToPixel(wx, wz);
+
+      const label =
+        unit === 'cm' ? `${Math.round(len * 100)} см` : `${len.toFixed(2)} м`;
+      const metrics = ctx.measureText(label);
+      const padX = 7 * uiScale;
+      const boxW = metrics.width + padX * 2;
+      const boxH = 22 * uiScale;
+
+      drawRoundedRectPath(
+        ctx,
+        px - boxW / 2,
+        py - boxH / 2,
+        boxW,
+        boxH,
+        5 * uiScale
+      );
+      ctx.fillStyle = isLight
+        ? 'rgba(255, 255, 255, 0.94)'
+        : 'rgba(15, 23, 42, 0.92)';
+      ctx.fill();
+      ctx.lineWidth = Math.max(1, 1.2 * uiScale);
+      ctx.strokeStyle = isLight ? '#0284c7' : '#38bdf8';
+      ctx.stroke();
+
+      ctx.fillStyle = isLight ? '#0f172a' : '#f8fafc';
+      ctx.fillText(label, px, py + 0.5 * uiScale);
+    }
+  }
+
+  // 2. Квадратури на помещенията и зоните
+  if (options.showRoomAreas) {
+    const labels: Array<{
+      name: string;
+      areaM2: number;
+      center: [number, number];
+    }> = [];
+
+    for (const z of room.floorZones ?? []) {
+      const area = computePolygonAreaM2(z.points);
+      if (area < 0.1) continue;
+      labels.push({
+        name: z.name,
+        areaM2: area,
+        center: computePolygonCentroid(z.points),
+      });
+    }
+
+    const polys = findClosedRoomPolygons(room.walls);
+    polys.forEach((poly, idx) => {
+      const area = computePolygonAreaM2(poly);
+      if (area < 0.2) return;
+      const center = computePolygonCentroid(poly);
+      const alreadyCovered = labels.some(
+        (l) =>
+          Math.hypot(l.center[0] - center[0], l.center[1] - center[1]) < 0.35
+      );
+      if (!alreadyCovered) {
+        labels.push({
+          name: `Помещение ${idx + 1}`,
+          areaM2: area,
+          center,
+        });
+      }
+    });
+
+    const titleFont = Math.round(12 * uiScale);
+    const areaFont = Math.round(15 * uiScale);
+
+    for (const item of labels) {
+      const [px, py] = worldToPixel(item.center[0], item.center[1]);
+      const areaText = `${item.areaM2.toFixed(2)} м²`;
+
+      ctx.font = `600 ${titleFont}px sans-serif`;
+      const nameW = ctx.measureText(item.name).width;
+      ctx.font = `700 ${areaFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      const areaW = ctx.measureText(areaText).width;
+
+      const boxW = Math.max(nameW, areaW) + 20 * uiScale;
+      const boxH = 40 * uiScale;
+
+      drawRoundedRectPath(
+        ctx,
+        px - boxW / 2,
+        py - boxH / 2,
+        boxW,
+        boxH,
+        7 * uiScale
+      );
+      ctx.fillStyle = isLight
+        ? 'rgba(255, 255, 255, 0.92)'
+        : 'rgba(15, 23, 42, 0.88)';
+      ctx.fill();
+      ctx.lineWidth = Math.max(1, 1.3 * uiScale);
+      ctx.strokeStyle = isLight ? '#94a3b8' : '#475569';
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      ctx.font = `600 ${titleFont}px sans-serif`;
+      ctx.fillStyle = isLight ? '#475569' : '#94a3b8';
+      ctx.fillText(item.name, px, py - 8 * uiScale);
+
+      ctx.font = `700 ${areaFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.fillStyle = isLight ? '#0284c7' : '#38bdf8';
+      ctx.fillText(areaText, px, py + 9 * uiScale);
+    }
+  }
+
+  return out.toDataURL('image/png');
+}
+
 function computeSegmentBadge(
   p1: [number, number],
   p2: [number, number],
@@ -704,18 +888,22 @@ function MeasurementPlaneController({
 
 function WalkthroughAndCaptureController({
   room,
+  dimensionUnit,
   orbitRef,
   walkthroughRequest,
   onCaptureBridgeReady,
   onRoomCeilingToggle,
+  onExportCaptureModeChange,
 }: {
   room: RoomConfig;
+  dimensionUnit: 'm' | 'cm';
   orbitRef: React.RefObject<OrbitControlsImpl | null>;
   walkthroughRequest?: WalkthroughRequest | null;
   onCaptureBridgeReady?: (
     handler: ((req: RenderCaptureRequest) => Promise<RenderCaptureResult>) | null
   ) => void;
   onRoomCeilingToggle?: (showCeiling: boolean) => void;
+  onExportCaptureModeChange?: (isCapturing: boolean) => void;
 }) {
   const { camera, gl, scene } = useThree();
   const lastWalkSeqRef = useRef<number>(0);
@@ -833,14 +1021,7 @@ function WalkthroughAndCaptureController({
       const ctrl = orbitRef.current;
       const prevTarget = ctrl ? ctrl.target.clone() : new THREE.Vector3();
 
-      const polys = findClosedRoomPolygons(room.walls);
-      let cx = 0;
-      let cz = 0;
-      if (polys.length > 0 && polys[0].length > 0) {
-        cx = polys[0].reduce((a, p) => a + p[0], 0) / polys[0].length;
-        cz = polys[0].reduce((a, p) => a + p[1], 0) / polys[0].length;
-      }
-
+      // Изчисляваме границите и центъра на целия апартамент/помещение
       let minX = Infinity;
       let maxX = -Infinity;
       let minZ = Infinity;
@@ -851,35 +1032,100 @@ function WalkthroughAndCaptureController({
         minZ = Math.min(minZ, w.start[1], w.end[1]);
         maxZ = Math.max(maxZ, w.start[1], w.end[1]);
       }
-      const span = Number.isFinite(minX)
-        ? Math.max(4, Math.hypot(maxX - minX, maxZ - minZ))
-        : 6;
+      for (const z of room.floorZones ?? []) {
+        for (const p of z.points) {
+          minX = Math.min(minX, p[0]);
+          maxX = Math.max(maxX, p[0]);
+          minZ = Math.min(minZ, p[1]);
+          maxZ = Math.max(maxZ, p[1]);
+        }
+      }
+
+      const hasBounds = Number.isFinite(minX);
+      const boundsCx = hasBounds ? (minX + maxX) / 2 : 0;
+      const boundsCz = hasBounds ? (minZ + maxZ) / 2 : 0;
+      const widthSpan = hasBounds ? Math.max(2.5, maxX - minX) : 6;
+      const depthSpan = hasBounds ? Math.max(2.5, maxZ - minZ) : 6;
+      const diagSpan = Math.hypot(widthSpan, depthSpan);
+
+      const polys = findClosedRoomPolygons(room.walls);
+      let roomCx = boundsCx;
+      let roomCz = boundsCz;
+      if (polys.length > 0 && polys[0].length > 0) {
+        roomCx = polys[0].reduce((a, p) => a + p[0], 0) / polys[0].length;
+        roomCz = polys[0].reduce((a, p) => a + p[1], 0) / polys[0].length;
+      }
+
+      // Скриваме гизмота, коти, мрежа и маркери на ъгли по време на заснемане
+      onExportCaptureModeChange?.(true);
 
       try {
-        if (req.mode === '3d-plan') {
+        let activeRenderCam: THREE.Camera = camera;
+        let orthoMeta: {
+          boundsCx: number;
+          boundsCz: number;
+          halfW: number;
+          halfH: number;
+        } | null = null;
+
+        if (req.mode === '2d-textured') {
+          onRoomCeilingToggle?.(false);
+
+          const aspect =
+            gl.domElement.clientWidth > 0 && gl.domElement.clientHeight > 0
+              ? gl.domElement.clientWidth / gl.domElement.clientHeight
+              : 1.4;
+
+          const padFactor = req.showWallDimensions ? 1.28 : 1.18;
+          const halfH = Math.max(
+            (depthSpan * padFactor) / 2,
+            (widthSpan * padFactor) / (2 * aspect)
+          );
+          const halfW = halfH * aspect;
+
+          const orthoCam = new THREE.OrthographicCamera(
+            -halfW,
+            halfW,
+            halfH,
+            -halfH,
+            0.1,
+            60
+          );
+          orthoCam.position.set(boundsCx, 20, boundsCz);
+          orthoCam.up.set(0, 0, -1);
+          orthoCam.lookAt(boundsCx, 0, boundsCz);
+          orthoCam.updateProjectionMatrix();
+          activeRenderCam = orthoCam;
+          orthoMeta = { boundsCx, boundsCz, halfW, halfH };
+
+          scene.background = new THREE.Color(
+            req.backgroundStyle === 'studio-light' ? '#ffffff' : '#0b1120'
+          );
+        } else if (req.mode === '3d-plan') {
           onRoomCeilingToggle?.(false);
           if (req.cameraPlacement === 'auto-center') {
-            const dist = Math.max(6.5, span * 1.15);
+            const dist = Math.max(6.5, diagSpan * 1.12);
             camera.position.set(
-              cx + dist * 0.55,
+              boundsCx + dist * 0.55,
               dist * 0.92,
-              cz + dist * 0.65
+              boundsCz + dist * 0.65
             );
             if (camera instanceof THREE.PerspectiveCamera) {
               camera.fov = 42;
               camera.updateProjectionMatrix();
             }
             if (ctrl) {
-              ctrl.target.set(cx, 0.3, cz);
+              ctrl.target.set(boundsCx, 0.3, boundsCz);
               ctrl.update();
             } else {
-              camera.lookAt(cx, 0.3, cz);
+              camera.lookAt(boundsCx, 0.3, boundsCz);
             }
           }
           scene.background = new THREE.Color(
             req.backgroundStyle === 'studio-light' ? '#eef2f6' : '#0b1120'
           );
         } else {
+          // Базов 3D рендер със затворен таван за AI
           onRoomCeilingToggle?.(true);
           if (req.cameraPlacement === 'auto-center') {
             const eyeY = Math.min(
@@ -887,10 +1133,10 @@ function WalkthroughAndCaptureController({
               Math.max(1.2, room.ceilingHeightM - 0.25)
             );
             const yawRad = (req.yawDeg * Math.PI) / 180;
-            const tx = cx + Math.sin(yawRad) * 2.8;
-            const tz = cz - Math.cos(yawRad) * 2.8;
+            const tx = roomCx + Math.sin(yawRad) * 2.8;
+            const tz = roomCz - Math.cos(yawRad) * 2.8;
 
-            camera.position.set(cx, eyeY, cz);
+            camera.position.set(roomCx, eyeY, roomCz);
             if (camera instanceof THREE.PerspectiveCamera) {
               camera.fov = req.fovDeg;
               camera.updateProjectionMatrix();
@@ -912,16 +1158,37 @@ function WalkthroughAndCaptureController({
           requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
         );
 
-        gl.render(scene, camera);
-        const colorDataUrl = gl.domElement.toDataURL('image/png');
+        gl.render(scene, activeRenderCam);
+
+        let colorDataUrl: string;
+        if (
+          req.mode === '2d-textured' &&
+          orthoMeta &&
+          (req.showRoomAreas || req.showWallDimensions)
+        ) {
+          colorDataUrl = composite2DTexturedAnnotations(
+            gl.domElement,
+            room,
+            dimensionUnit,
+            orthoMeta,
+            {
+              showRoomAreas: Boolean(req.showRoomAreas),
+              showWallDimensions: Boolean(req.showWallDimensions),
+              backgroundStyle: req.backgroundStyle,
+            }
+          );
+        } else {
+          colorDataUrl = gl.domElement.toDataURL('image/png');
+        }
 
         let depthDataUrl: string | undefined;
         if (req.mode === 'ai-render' && req.includeDepthMap) {
-          depthDataUrl = renderDepthPassDataUrl(camera);
+          depthDataUrl = renderDepthPassDataUrl(activeRenderCam);
         }
 
         return { colorDataUrl, depthDataUrl };
       } finally {
+        onExportCaptureModeChange?.(false);
         camera.position.copy(prevCamPos);
         camera.quaternion.copy(prevCamQuat);
         if (camera instanceof THREE.PerspectiveCamera) {
@@ -939,13 +1206,13 @@ function WalkthroughAndCaptureController({
     },
     [
       camera,
+      dimensionUnit,
       gl,
+      onExportCaptureModeChange,
       onRoomCeilingToggle,
       orbitRef,
       renderDepthPassDataUrl,
-      room.ceilingHeightM,
-      room.showCeiling,
-      room.walls,
+      room,
       scene,
     ]
   );
@@ -1016,6 +1283,7 @@ export function Viewport3D({
   const orbitRef = useRef<OrbitControlsImpl | null>(null);
   const [isDraggingObject, setIsDraggingObject] = useState(false);
   const [measurements, setMeasurements] = useState<MeasurementRecord[]>([]);
+  const [isExportCapturing, setIsExportCapturing] = useState(false);
 
   const [editingDimWallId, setEditingDimWallId] = useState<string | null>(null);
   const [editingDimValue, setEditingDimValue] = useState('');
@@ -1023,7 +1291,8 @@ export function Viewport3D({
   const isTopOrtho = viewMode === 'top';
   const isBusyDrawingOrCalib =
     isDrawingWalls || isDrawingFloorZone || isCalibratingPlan;
-  const isInteractionLocked = isBusyDrawingOrCalib || isMeasuring;
+  const isInteractionLocked =
+    isBusyDrawingOrCalib || isMeasuring || isExportCapturing;
 
   const formatDim = (meters: number) => {
     if (overlaySettings.dimensionUnit === 'cm') {
@@ -1033,7 +1302,7 @@ export function Viewport3D({
   };
 
   const persistentWallDimensions = useMemo(() => {
-    if (!overlaySettings.showWallDimensions) return [];
+    if (!overlaySettings.showWallDimensions || isExportCapturing) return [];
     const yHeight = isTopOrtho ? 0.35 : Math.max(0.25, room.ceilingHeightM) + 0.12;
 
     return room.walls
@@ -1061,13 +1330,14 @@ export function Viewport3D({
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
   }, [
     overlaySettings.showWallDimensions,
+    isExportCapturing,
     room.walls,
     room.ceilingHeightM,
     isTopOrtho,
   ]);
 
   const roomAreaLabels = useMemo(() => {
-    if (!overlaySettings.showRoomAreas) return [];
+    if (!overlaySettings.showRoomAreas || isExportCapturing) return [];
     const labels: {
       key: string;
       name: string;
@@ -1107,9 +1377,15 @@ export function Viewport3D({
     });
 
     return labels;
-  }, [overlaySettings.showRoomAreas, room.floorZones, room.walls]);
+  }, [
+    overlaySettings.showRoomAreas,
+    isExportCapturing,
+    room.floorZones,
+    room.walls,
+  ]);
 
   const liveDimensionBadges = useMemo(() => {
+    if (isExportCapturing) return [];
     const badges: SegmentDimensionBadge[] = [];
     const labelY = Math.max(0.25, room.ceilingHeightM + 0.15);
 
@@ -1159,6 +1435,7 @@ export function Viewport3D({
 
     return badges;
   }, [
+    isExportCapturing,
     isDrawingWalls,
     draftPoints,
     hoverPoint,
@@ -1194,25 +1471,29 @@ export function Viewport3D({
 
       <WalkthroughAndCaptureController
         room={room}
+        dimensionUnit={overlaySettings.dimensionUnit}
         orbitRef={orbitRef}
         walkthroughRequest={walkthroughRequest}
         onCaptureBridgeReady={onCaptureBridgeReady}
         onRoomCeilingToggle={onRoomCeilingToggle}
+        onExportCaptureModeChange={setIsExportCapturing}
       />
 
-      <MeasurementPlaneController
-        isMeasuring={isMeasuring}
-        walls={room.walls}
-        sceneObjects={sceneObjects}
-        models={models}
-        unit={overlaySettings.dimensionUnit}
-        measurements={measurements}
-        onAddMeasurement={(rec) => setMeasurements((prev) => [...prev, rec])}
-        onDeleteMeasurement={(id) =>
-          setMeasurements((prev) => prev.filter((m) => m.id !== id))
-        }
-        onClearAllMeasurements={() => setMeasurements([])}
-      />
+      {!isExportCapturing && (
+        <MeasurementPlaneController
+          isMeasuring={isMeasuring}
+          walls={room.walls}
+          sceneObjects={sceneObjects}
+          models={models}
+          unit={overlaySettings.dimensionUnit}
+          measurements={measurements}
+          onAddMeasurement={(rec) => setMeasurements((prev) => [...prev, rec])}
+          onDeleteMeasurement={(id) =>
+            setMeasurements((prev) => prev.filter((m) => m.id !== id))
+          }
+          onClearAllMeasurements={() => setMeasurements([])}
+        />
+      )}
 
       {isTopOrtho ? (
         <OrthographicCamera
@@ -1273,7 +1554,7 @@ export function Viewport3D({
         />
       </Environment>
 
-      {overlaySettings.showGrid && (
+      {overlaySettings.showGrid && !isExportCapturing && (
         <Grid
           args={[40, 40]}
           cellSize={0.5}
@@ -1295,54 +1576,110 @@ export function Viewport3D({
         textures={textures}
         transformTool={transformTool}
         isTopView={isTopOrtho}
-        showVertexHandles={!isGuest && !isMeasuring && overlaySettings.showVertexHandles}
-        show2DDoorSwings={overlaySettings.show2DDoorSwings}
-        selectedWallId={isGuest || isMeasuring ? null : selectedWallId}
-        selectedOpeningId={isGuest || isMeasuring ? null : selectedOpeningId}
-        selectedStandaloneOpeningId={
-          isGuest || isMeasuring ? null : selectedStandaloneOpeningId
+        showVertexHandles={
+          !isGuest &&
+          !isMeasuring &&
+          !isExportCapturing &&
+          overlaySettings.showVertexHandles
         }
-        selectedFloorZoneId={isGuest || isMeasuring ? null : selectedFloorZoneId}
-        selectedSurfaces={isGuest || isMeasuring ? [] : selectedSurfaces}
-        draggedTextureId={isGuest ? null : draggedTextureId}
-        selectedWallVertex={isGuest || isMeasuring ? null : selectedWallVertex}
-        selectedFloorVertex={isGuest || isMeasuring ? null : selectedFloorVertex}
+        show2DDoorSwings={overlaySettings.show2DDoorSwings}
+        selectedWallId={
+          isGuest || isMeasuring || isExportCapturing ? null : selectedWallId
+        }
+        selectedOpeningId={
+          isGuest || isMeasuring || isExportCapturing ? null : selectedOpeningId
+        }
+        selectedStandaloneOpeningId={
+          isGuest || isMeasuring || isExportCapturing
+            ? null
+            : selectedStandaloneOpeningId
+        }
+        selectedFloorZoneId={
+          isGuest || isMeasuring || isExportCapturing
+            ? null
+            : selectedFloorZoneId
+        }
+        selectedSurfaces={
+          isGuest || isMeasuring || isExportCapturing ? [] : selectedSurfaces
+        }
+        draggedTextureId={isGuest || isExportCapturing ? null : draggedTextureId}
+        selectedWallVertex={
+          isGuest || isMeasuring || isExportCapturing
+            ? null
+            : selectedWallVertex
+        }
+        selectedFloorVertex={
+          isGuest || isMeasuring || isExportCapturing
+            ? null
+            : selectedFloorVertex
+        }
         linkedVertexJoint={linkedVertexJoint}
         autoStraightenVertices={autoStraightenVertices}
         onSelectWall={(wallId) => {
-          if (!isGuest && !isMeasuring) onSelectWall?.(wallId);
+          if (!isGuest && !isMeasuring && !isExportCapturing) {
+            onSelectWall?.(wallId);
+          }
         }}
-        onSelectSurface={isGuest || isMeasuring ? undefined : onSelectSurface}
-        onDropTextureOnSurface={isGuest ? undefined : onDropTextureOnSurface}
+        onSelectSurface={
+          isGuest || isMeasuring || isExportCapturing
+            ? undefined
+            : onSelectSurface
+        }
+        onDropTextureOnSurface={
+          isGuest || isExportCapturing ? undefined : onDropTextureOnSurface
+        }
         onMaterializeAutoFloorZone={
-          isGuest || isMeasuring ? undefined : onMaterializeAutoFloorZone
+          isGuest || isMeasuring || isExportCapturing
+            ? undefined
+            : onMaterializeAutoFloorZone
         }
         onSelectOpening={(wallId, openingId) => {
-          if (!isGuest && !isMeasuring) onSelectOpening?.(wallId, openingId);
+          if (!isGuest && !isMeasuring && !isExportCapturing) {
+            onSelectOpening?.(wallId, openingId);
+          }
         }}
         onSelectStandaloneOpening={(openingId) => {
-          if (!isGuest && !isMeasuring) onSelectStandaloneOpening?.(openingId);
+          if (!isGuest && !isMeasuring && !isExportCapturing) {
+            onSelectStandaloneOpening?.(openingId);
+          }
         }}
-        onSelectFloorZone={isGuest || isMeasuring ? undefined : onSelectFloorZone}
-        onSelectWallVertex={isGuest || isMeasuring ? undefined : onSelectWallVertex}
-        onSelectFloorVertex={isGuest || isMeasuring ? undefined : onSelectFloorVertex}
+        onSelectFloorZone={
+          isGuest || isMeasuring || isExportCapturing
+            ? undefined
+            : onSelectFloorZone
+        }
+        onSelectWallVertex={
+          isGuest || isMeasuring || isExportCapturing
+            ? undefined
+            : onSelectWallVertex
+        }
+        onSelectFloorVertex={
+          isGuest || isMeasuring || isExportCapturing
+            ? undefined
+            : onSelectFloorVertex
+        }
         onUpdateStandaloneOpening={(openingId, patch) => {
           if (!isGuest) onUpdateStandaloneOpening?.(openingId, patch);
         }}
         onCommitWallsFromVertex={isGuest ? undefined : onCommitWallsFromVertex}
-        onCommitFloorZonesFromVertex={isGuest ? undefined : onCommitFloorZonesFromVertex}
-        onDraggingChange={setIsDraggingObject}
-        isDrawingWalls={!isGuest && isDrawingWalls}
+        onCommitFloorZonesFromVertex={
+          isGuest ? undefined : onCommitFloorZonesFromVertex
+        }
+        isDrawingWalls={!isGuest && !isExportCapturing && isDrawingWalls}
         draftPoints={draftPoints}
         hoverPoint={hoverPoint}
         onHoverPointChange={(pt) => onHoverPointChange?.(pt)}
         onFloorDrawClick={(pt) => {
           if (!isGuest) onFloorDrawClick?.(pt);
         }}
-        isDrawingFloorZone={!isGuest && isDrawingFloorZone}
+        isDrawingFloorZone={
+          !isGuest && !isExportCapturing && isDrawingFloorZone
+        }
         zoneDraftPoints={zoneDraftPoints}
         onFloorZoneDrawClick={isGuest ? undefined : onFloorZoneDrawClick}
-        isCalibratingPlan={!isGuest && isCalibratingPlan}
+        isCalibratingPlan={
+          !isGuest && !isExportCapturing && isCalibratingPlan
+        }
         calibPoints={calibPoints}
         onCalibFloorClick={isGuest ? undefined : onCalibFloorClick}
       />
@@ -1537,7 +1874,9 @@ export function Viewport3D({
               textures={textures}
               walls={room.walls}
               isSelected={
-                !isGuest && !isInteractionLocked && obj.instanceId === selectedInstanceId
+                !isGuest &&
+                !isInteractionLocked &&
+                obj.instanceId === selectedInstanceId
               }
               transformTool={transformTool}
               onSelect={handleSelectThis}
@@ -1561,7 +1900,9 @@ export function Viewport3D({
             models={models}
             snapEnabled={snapEnabled}
             isSelected={
-              !isGuest && !isInteractionLocked && obj.instanceId === selectedInstanceId
+              !isGuest &&
+              !isInteractionLocked &&
+              obj.instanceId === selectedInstanceId
             }
             transformTool={transformTool}
             onSelect={handleSelectThis}

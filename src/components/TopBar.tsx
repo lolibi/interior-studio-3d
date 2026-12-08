@@ -4,7 +4,11 @@ import type { ViewportOverlaySettings } from '../types/room';
 import type { AuthUser, SystemSettings } from '../types/auth';
 import type { CloudSceneListItem } from '../utils/apiClient';
 import type { ViewportCameraMode } from './Viewport3D';
-import { canAccessAdminPanel, getPlanLabel, getRoleLabel } from '../utils/permissions';
+import {
+  canAccessAdminPanel,
+  getPlanLabel,
+  getRoleLabel,
+} from '../utils/permissions';
 
 export interface TopBarProps {
   activeTool: EditorTool;
@@ -13,6 +17,7 @@ export interface TopBarProps {
   overlaySettings: ViewportOverlaySettings;
   catalogOpen: boolean;
   viewMode: ViewportCameraMode;
+  showCeiling?: boolean;
   isDrawingWalls: boolean;
   isDrawingFloorZone: boolean;
   isDrawingTerrace?: boolean;
@@ -31,6 +36,7 @@ export interface TopBarProps {
   onUpdateOverlaySettings: (patch: Partial<ViewportOverlaySettings>) => void;
   onToggleCatalog: () => void;
   onToggleViewMode: (mode: ViewportCameraMode) => void;
+  onToggleCeiling?: () => void;
   onToggleDrawWalls: () => void;
   onToggleDrawFloorZone: () => void;
   onToggleDrawTerrace?: () => void;
@@ -57,6 +63,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   overlaySettings,
   catalogOpen,
   viewMode,
+  showCeiling = false,
   isDrawingWalls,
   isDrawingFloorZone,
   isDrawingTerrace = false,
@@ -75,6 +82,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onUpdateOverlaySettings,
   onToggleCatalog,
   onToggleViewMode,
+  onToggleCeiling,
   onToggleDrawWalls,
   onToggleDrawFloorZone,
   onToggleDrawTerrace,
@@ -94,6 +102,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onResetScene,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsAlignLeft, setSettingsAlignLeft] = useState(true);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareEmail, setShareEmail] = useState('');
   const [isSharing, setIsSharing] = useState(false);
@@ -109,6 +118,15 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   useEffect(() => {
     if (!settingsOpen) return;
+
+    // Изчисляваме дали менюто да се отвори надясно (left: 0) или наляво (right: 0), за да не излиза извън екрана
+    if (settingsRef.current) {
+      const rect = settingsRef.current.getBoundingClientRect();
+      const popoverWidth = 295;
+      const fitsRight = rect.left + popoverWidth <= window.innerWidth - 12;
+      setSettingsAlignLeft(fitsRight);
+    }
+
     const handleOutside = (e: MouseEvent) => {
       if (
         settingsRef.current &&
@@ -176,6 +194,21 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           📐 2D План
         </button>
+
+        {onToggleCeiling && (
+          <button
+            type="button"
+            className={`btn ${showCeiling ? 'btn-active' : ''}`}
+            onClick={onToggleCeiling}
+            title={
+              showCeiling
+                ? 'Таванът е видим — натисни, за да го скриеш и да виждаш вътре в стаята'
+                : 'Таванът е скрит — натисни, за да го покажеш'
+            }
+          >
+            {showCeiling ? '🏠 Таван: Вкл' : '🏠 Таван: Изкл'}
+          </button>
+        )}
 
         <button
           type="button"
@@ -294,7 +327,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             title={
               isGuest
                 ? 'Влезте в профил за експорт и 3D рендер'
-                : 'Експорт на 2D/3D план и базов рендер с таван за AI'
+                : 'Експорт на 2D/3D план, цветен 2D изглед и базов рендер с таван за AI'
             }
           >
             {isGuest ? '🔒 Експорт / Рендер' : '📤 Експорт / Рендер'}
@@ -349,7 +382,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="input-control topbar-select"
           value={placementMode}
           disabled={isGuest}
-          onChange={(e) => onSelectPlacementMode(e.target.value as PlacementMode)}
+          onChange={(e) =>
+            onSelectPlacementMode(e.target.value as PlacementMode)
+          }
           title="Режим на поставяне на нови модели"
         >
           <option value="free">Поставяне: Свободно</option>
@@ -368,7 +403,24 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
 
           {settingsOpen && (
-            <div className="settings-popover">
+            <div
+              className="settings-popover"
+              style={
+                settingsAlignLeft
+                  ? {
+                      left: 0,
+                      right: 'auto',
+                      width: '285px',
+                      maxWidth: 'calc(100vw - 24px)',
+                    }
+                  : {
+                      right: 0,
+                      left: 'auto',
+                      width: '285px',
+                      maxWidth: 'calc(100vw - 24px)',
+                    }
+              }
+            >
               <div className="section-label" style={{ marginBottom: 0 }}>
                 Настройки на работното поле
               </div>
@@ -379,7 +431,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                   type="checkbox"
                   checked={overlaySettings.showWallDimensions}
                   onChange={(e) =>
-                    onUpdateOverlaySettings({ showWallDimensions: e.target.checked })
+                    onUpdateOverlaySettings({
+                      showWallDimensions: e.target.checked,
+                    })
                   }
                 />
               </label>
@@ -414,7 +468,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                   type="checkbox"
                   checked={overlaySettings.showVertexHandles}
                   onChange={(e) =>
-                    onUpdateOverlaySettings({ showVertexHandles: e.target.checked })
+                    onUpdateOverlaySettings({
+                      showVertexHandles: e.target.checked,
+                    })
                   }
                 />
               </label>
@@ -425,7 +481,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                   type="checkbox"
                   checked={overlaySettings.show2DDoorSwings}
                   onChange={(e) =>
-                    onUpdateOverlaySettings({ show2DDoorSwings: e.target.checked })
+                    onUpdateOverlaySettings({
+                      show2DDoorSwings: e.target.checked,
+                    })
                   }
                 />
               </label>
@@ -457,7 +515,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                     type="button"
                     className={`btn ${overlaySettings.dimensionUnit === 'm' ? 'btn-active' : ''}`}
                     style={{ padding: '3px 8px', fontSize: '11px' }}
-                    onClick={() => onUpdateOverlaySettings({ dimensionUnit: 'm' })}
+                    onClick={() =>
+                      onUpdateOverlaySettings({ dimensionUnit: 'm' })
+                    }
                   >
                     Метри (м)
                   </button>
@@ -465,7 +525,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                     type="button"
                     className={`btn ${overlaySettings.dimensionUnit === 'cm' ? 'btn-active' : ''}`}
                     style={{ padding: '3px 8px', fontSize: '11px' }}
-                    onClick={() => onUpdateOverlaySettings({ dimensionUnit: 'cm' })}
+                    onClick={() =>
+                      onUpdateOverlaySettings({ dimensionUnit: 'cm' })
+                    }
                   >
                     Сантиметри (см)
                   </button>
@@ -572,7 +634,13 @@ export const TopBar: React.FC<TopBarProps> = ({
                   value={shareEmail}
                   onChange={(e) => setShareEmail(e.target.value)}
                 />
-                <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    gap: '6px',
+                    justifyContent: 'flex-end',
+                  }}
+                >
                   <button
                     type="button"
                     className="btn"
@@ -615,16 +683,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           </select>
         )}
 
-        {currentUser && currentSceneId && !isCurrentSceneShared && onDeleteCloud && (
-          <button
-            type="button"
-            className="btn"
-            onClick={() => onDeleteCloud(currentSceneId)}
-            title="Изтрий текущия облачен проект"
-          >
-            🗑 Изтрий проект
-          </button>
-        )}
+        {currentUser &&
+          currentSceneId &&
+          !isCurrentSceneShared &&
+          onDeleteCloud && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => onDeleteCloud(currentSceneId)}
+              title="Изтрий текущия облачен проект"
+            >
+              🗑 Изтрий проект
+            </button>
+          )}
 
         {currentUser && (
           <button
@@ -650,9 +721,17 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {currentUser ? (
           <div className="topbar-user-chip">
-            <span title={`${currentUser.email} (${getRoleLabel(currentUser.role)})`}>
+            <span
+              title={`${currentUser.email} (${getRoleLabel(currentUser.role)})`}
+            >
               {currentUser.name} ·{' '}
-              <strong>{getPlanLabel(currentUser.planLevel, systemSettings?.planConfigs)}</strong> ·{' '}
+              <strong>
+                {getPlanLabel(
+                  currentUser.planLevel,
+                  systemSettings?.planConfigs
+                )}
+              </strong>{' '}
+              ·{' '}
               <span style={{ color: '#a78bfa' }}>
                 {currentUser.totalAvailableCredits} AI
               </span>
@@ -667,7 +746,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           </div>
         ) : (
-          <button type="button" className="btn btn-active" onClick={onOpenAuthModal}>
+          <button
+            type="button"
+            className="btn btn-active"
+            onClick={onOpenAuthModal}
+          >
             Вход / Регистрация
           </button>
         )}

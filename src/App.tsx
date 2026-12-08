@@ -435,6 +435,23 @@ export function App() {
     }, 3500);
   }, []);
 
+  // Бързо превключване на видимостта на тавана
+  const handleToggleCeiling = useCallback(() => {
+    const nextCeiling = !room.showCeiling;
+    setSceneState(
+      (curr) => ({
+        ...curr,
+        room: { ...curr.room, showCeiling: nextCeiling },
+      }),
+      true
+    );
+    showStatus(
+      nextCeiling
+        ? '🏠 Таванът е включен (видим в 3D).'
+        : '🏠 Таванът е изключен (отворен изглед отгоре).'
+    );
+  }, [room.showCeiling, setSceneState, showStatus]);
+
   // Производни селектирани елементи
   const selectedWall = useMemo(
     () => room.walls.find((w) => w.id === selectedWallId) ?? null,
@@ -873,7 +890,7 @@ export function App() {
     showStatus('Създадена е нова празна стая.');
   };
 
-  // Заснемане на 3D план или базов рендер с таван за AI
+  // Заснемане на 3D план, цветен 2D изглед или базов рендер с таван за AI
   const handleCapture3D = useCallback(
     async (req: RenderCaptureRequest): Promise<RenderCaptureResult> => {
       if (!captureHandlerRef.current) {
@@ -901,7 +918,7 @@ export function App() {
         seq: (prev?.seq ?? 0) + 1,
       }));
       showStatus(
-        '🚶 Влязохте в стаята с включен таван. Използвайте WASD / стрелки или мишката за ракурс.'
+        '🚶 Влязохте в стаята с включен таван. Използвайте WASD / стрелки или мишката. Изключете тавана от бутона „🏠 Таван: Вкл“ горе.'
       );
     },
     [setSceneState, showStatus]
@@ -1496,6 +1513,7 @@ export function App() {
         overlaySettings={overlaySettings}
         catalogOpen={catalogOpen}
         viewMode={viewMode}
+        showCeiling={Boolean(room.showCeiling)}
         isDrawingWalls={isDrawingWalls}
         isDrawingFloorZone={isDrawingFloorZone}
         isDrawingTerrace={isDrawingTerrace}
@@ -1516,6 +1534,7 @@ export function App() {
         }
         onToggleCatalog={() => setCatalogOpen((c) => !c)}
         onToggleViewMode={(mode) => setViewMode(mode)}
+        onToggleCeiling={handleToggleCeiling}
         onToggleDrawWalls={() => {
           if (!currentUser) {
             setAuthModalOpen(true);
@@ -1695,7 +1714,7 @@ export function App() {
 
           <div className="divider-v" />
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={{ fontSize: '11.5px', color: '#94a3b8' }}>
               Височина таван (м):
             </span>
@@ -1720,6 +1739,15 @@ export function App() {
                 }
               }}
             />
+
+            <button
+              type="button"
+              className={`btn ${room.showCeiling ? 'btn-active' : ''}`}
+              style={{ fontSize: '11px', padding: '4px 10px' }}
+              onClick={handleToggleCeiling}
+            >
+              {room.showCeiling ? '🏠 Таван: Включен (Спри)' : '🏠 Таван: Изключен'}
+            </button>
           </div>
 
           <div className="divider-v" />
