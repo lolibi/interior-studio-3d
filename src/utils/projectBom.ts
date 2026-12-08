@@ -7,10 +7,12 @@ import type {
 } from '../types/editor';
 import { ELECTRICAL_TYPE_LABELS } from '../types/editor';
 import {
+  createDefaultTerraceRailing,
   findClosedRoomPolygons,
+  getTerraceRailingSegments,
   getWallLengthM,
 } from '../types/room';
-import type { RoomConfig } from '../types/room';
+import type { RoomConfig, TerraceRailingStyle } from '../types/room';
 
 export type BomSection = 'room' | 'parametric' | 'electrical' | 'catalog';
 
@@ -37,6 +39,13 @@ export interface ProjectBomReport {
     catalogFurnitureCount: number;
   };
 }
+
+const RAILING_STYLE_LABELS: Record<TerraceRailingStyle, string> = {
+  glass: 'Стъклен парапет с ръкохватка',
+  'glass-framed': 'Стъклен парапет с пълна рамка',
+  solid: 'Плътен зидан / панелен парапет',
+  'metal-bars': 'Метален парапет с вертикални пръчки',
+};
 
 function round2(n: number): number {
   return Number(n.toFixed(2));
@@ -669,17 +678,23 @@ export function buildProjectBomReport(
 ): ProjectBomReport {
   const items: BomLineItem[] = [];
 
-  // 1. ПОМЕЩЕНИЕ: ПОДОВИ НАСТИЛКИ И ЗОНИ
+  // 1. ПОМЕЩЕНИЕ: ВЪТРЕШНИ ПОДОВИ НАСТИЛКИ, ЗОНИ И ТЕРАСИ С ПАРАПЕТИ
   const closedRooms = findClosedRoomPolygons(room.walls);
   const baseFloorArea = round2(
     closedRooms.reduce((acc, poly) => acc + polygonAreaM2(poly), 0)
   );
-  const floorZones = room.floorZones ?? [];
-  const zonesArea = round2(
-    floorZones.reduce((acc, z) => acc + polygonAreaM2(z.points), 0)
+  const allZones = room.floorZones ?? [];
+  const indoorZones = allZones.filter((z) => !z.isTerrace);
+  const terraceZones = allZones.filter((z) => z.isTerrace);
+
+  const indoorZonesArea = round2(
+    indoorZones.reduce((acc, z) => acc + polygonAreaM2(z.points), 0)
+  );
+  const terracesArea = round2(
+    terraceZones.reduce((acc, z) => acc + polygonAreaM2(z.points), 0)
   );
 
-  for (const z of floorZones) {
+  for (const z of indoorZones) {
     const area = round2(polygonAreaM2(z.points));
     if (area <= 0) continue;
     items.push({
@@ -693,14 +708,14 @@ export function buildProjectBomReport(
     });
   }
 
-  const remainingFloorArea = round2(Math.max(0, baseFloorArea - zonesArea));
+  const remainingFloorArea = round2(Math.max(0, baseFloorArea - indoorZonesArea));
   if (remainingFloorArea > 0) {
     items.push({
       id: 'room-base-floor',
       section: 'room',
       groupTitle: 'Помещение и настилки',
       itemName:
-        floorZones.length > 0
+        indoorZones.length > 0
           ? 'Основна подова настилка (извън зоните)'
           : 'Подова настилка (паркет / гранитогрес)',
       materialOrSpec: `${closedRooms.length} затворени помещения`,
@@ -709,8 +724,50 @@ export function buildProjectBomReport(
     });
   }
 
-  const totalFloorAreaM2 =
-    baseFloorArea > 0 ? Math.max(baseFloorArea, zonesArea) : zonesArea;
+  for (const t of terraceZones) {
+    const area = round2(polygonAreaM2(t.points));
+    if (area > 0) {
+      items.push({
+        id: `room-terrace-floor-${t.id}`,
+        section: 'room',
+        groupTitle: 'Помещение и настилки',
+        itemName: `Настилка тераса — ${t.name}`,
+        materialOrSpec: resolveFinishLabel(t.color, t.textureId, textures),
+        quantity: area,
+        unit: 'м²',
+        notes: `Плоча дебелина ${Math.round((t.slabThicknessM ?? 0.14) * 100)} см`,
+      });
+    }
+
+    const railing = t.railing ?? createDefaultTerraceRailing('glass');
+    if (railing.enabled) {
+      const segments = getTerraceRailingSegments(
+        { ...t, railing },
+        room.walls
+      );
+      const totalRailingLm = round2(
+        segments.reduce((sum, seg) => sum + seg.lengthM, 0)
+      );
+      if (totalRailingLm > 0) {
+        items.push({
+          id: `room-terrace-railing-${t.id}`,
+          section: 'room',
+          groupTitle: 'Помещение и настилки',
+          itemName: `Парапет тераса — ${t.name}`,
+          materialOrSpec: `${RAILING_STYLE_LABELS[railing.style]} (H=${railing.heightM.toFixed(2)} м)`,
+          quantity: totalRailingLm,
+          unit: 'л.м.',
+          notes: `${segments.length} свободни страни`,
+        });
+      }
+    }
+  }
+
+  const totalIndoorAreaM2 =
+    baseFloorArea > 0
+      ? Math.max(baseFloorArea, indoorZonesArea)
+      : indoorZonesArea;
+  const totalFloorAreaM2 = round2(totalIndoorAreaM2 + terracesArea);
 
   // 2. ПОМЕЩЕНИЕ: СТЕНИ И ПЕРВАЗИ
   let totalWallLengthM = 0;
@@ -924,7 +981,7 @@ export function buildProjectBomReport(
   return {
     items,
     summary: {
-      floorAreaM2: round2(totalFloorAreaM2),
+      floorAreaM2: totalFloorAreaM2,
       netWallAreaM2,
       boardAreaM2: round2(boardAreaM2),
       countertopLm: round2(countertopLm),

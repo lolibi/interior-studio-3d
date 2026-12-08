@@ -16,6 +16,7 @@ import type {
 } from './types/editor';
 import {
   createDefaultRoomConfig,
+  createDefaultTerraceRailing,
   createStarterWalls,
   DEFAULT_OVERLAY_SETTINGS,
   findWallSnapForOpening,
@@ -222,17 +223,31 @@ function normalizeLoadedRoom(rawRoom: any, fallbackWalls?: any[]): RoomConfig {
     })),
     openings: Array.isArray(sourceRoom.openings) ? sourceRoom.openings : [],
     floorZones: Array.isArray(sourceRoom.floorZones)
-      ? sourceRoom.floorZones.map((z: any, idx: number) => ({
-          id: z.id || `zone-${idx}-${Date.now()}`,
-          name: z.name || `Зона ${idx + 1}`,
-          points: Array.isArray(z.points) ? z.points : [],
-          color: z.color || '#b08968',
-          roughness: typeof z.roughness === 'number' ? z.roughness : 0.55,
-          metalness: typeof z.metalness === 'number' ? z.metalness : 0.05,
-          textureId: z.textureId ?? undefined,
-          textureRotationDeg: z.textureRotationDeg,
-          uvw: z.uvw,
-        }))
+      ? sourceRoom.floorZones.map((z: any, idx: number) => {
+          const isTerrace = Boolean(z.isTerrace);
+          return {
+            id: z.id || `zone-${idx}-${Date.now()}`,
+            name: z.name || (isTerrace ? `Тераса ${idx + 1}` : `Зона ${idx + 1}`),
+            points: Array.isArray(z.points) ? z.points : [],
+            color: z.color || (isTerrace ? '#94a3b8' : '#b08968'),
+            roughness:
+              typeof z.roughness === 'number'
+                ? z.roughness
+                : isTerrace
+                  ? 0.72
+                  : 0.55,
+            metalness: typeof z.metalness === 'number' ? z.metalness : 0.05,
+            textureId: z.textureId ?? undefined,
+            textureRotationDeg: z.textureRotationDeg,
+            uvw: z.uvw,
+            isTerrace,
+            slabThicknessM:
+              typeof z.slabThicknessM === 'number' ? z.slabThicknessM : 0.14,
+            railing: isTerrace
+              ? z.railing ?? createDefaultTerraceRailing('glass')
+              : z.railing,
+          };
+        })
       : [],
     savedCameras: Array.isArray(sourceRoom.savedCameras)
       ? sourceRoom.savedCameras
@@ -386,10 +401,11 @@ export function App() {
   const [autoStraightenVertices, setAutoStraightenVertices] =
     useState<boolean>(true);
 
-  // Чертаене на стени, подови зони и калибрация на 2D подложка
+  // Чертаене на стени, подови зони, тераси и калибрация на 2D подложка
   const [isDrawingWalls, setIsDrawingWalls] = useState<boolean>(false);
   const [draftPoints, setDraftPoints] = useState<[number, number][]>([]);
   const [isDrawingFloorZone, setIsDrawingFloorZone] = useState<boolean>(false);
+  const [isDrawingTerrace, setIsDrawingTerrace] = useState<boolean>(false);
   const [zoneDraftPoints, setZoneDraftPoints] = useState<[number, number][]>(
     []
   );
@@ -609,6 +625,7 @@ export function App() {
         setIsDrawingWalls(false);
         setDraftPoints([]);
         setIsDrawingFloorZone(false);
+        setIsDrawingTerrace(false);
         setZoneDraftPoints([]);
         setIsCalibratingPlan(false);
         setCalibPoints([]);
@@ -647,6 +664,7 @@ export function App() {
         setIsDrawingWalls(false);
         setDraftPoints([]);
         setIsDrawingFloorZone(false);
+        setIsDrawingTerrace(false);
         setZoneDraftPoints([]);
         setIsCalibratingPlan(false);
         setCalibPoints([]);
@@ -939,7 +957,7 @@ export function App() {
     });
   };
 
-  // Чертаене на подова зона
+  // Чертаене на подова зона или тераса с автоматичен парапет
   const handleFloorZoneDrawClick = (pt: [number, number]) => {
     if (!currentUser) {
       setAuthModalOpen(true);
@@ -950,14 +968,31 @@ export function App() {
         prev.length >= 3 &&
         Math.hypot(pt[0] - prev[0][0], pt[1] - prev[0][1]) < 0.12
       ) {
-        const newZone: FloorZone = {
-          id: `zone-${Date.now()}`,
-          name: `Зона ${(room.floorZones ?? []).length + 1}`,
-          points: prev,
-          color: '#b08968',
-          roughness: 0.55,
-          metalness: 0.05,
-        };
+        const creatingTerrace = isDrawingTerrace;
+        const existingTerracesCount = (room.floorZones ?? []).filter(
+          (z) => z.isTerrace
+        ).length;
+        const newZone: FloorZone = creatingTerrace
+          ? {
+              id: `terrace-${Date.now()}`,
+              name: `Тераса ${existingTerracesCount + 1}`,
+              points: prev,
+              color: '#94a3b8',
+              roughness: 0.72,
+              metalness: 0.05,
+              isTerrace: true,
+              slabThicknessM: 0.14,
+              railing: createDefaultTerraceRailing('glass'),
+            }
+          : {
+              id: `zone-${Date.now()}`,
+              name: `Зона ${(room.floorZones ?? []).length + 1}`,
+              points: prev,
+              color: '#b08968',
+              roughness: 0.55,
+              metalness: 0.05,
+            };
+
         setSceneState(
           (curr) => ({
             ...curr,
@@ -970,8 +1005,13 @@ export function App() {
         );
         setSelectedFloorZoneId(newZone.id);
         setIsDrawingFloorZone(false);
+        setIsDrawingTerrace(false);
         setHoverPoint(null);
-        showStatus('Подовата зона е създадена.');
+        showStatus(
+          creatingTerrace
+            ? '🏖 Терасата е създадена с автоматичен 3D парапет (изберете стил от инспектора вдясно).'
+            : 'Подовата зона е създадена.'
+        );
         return [];
       }
       return [...prev, pt];
@@ -1326,7 +1366,7 @@ export function App() {
         );
         return;
       }
-      showStatus('Първо избери стена, под или 3D обект в сцената.');
+      showStatus('Първо избери стена, под, тераса или 3D обект в сцената.');
       return;
     }
 
@@ -1458,6 +1498,7 @@ export function App() {
         viewMode={viewMode}
         isDrawingWalls={isDrawingWalls}
         isDrawingFloorZone={isDrawingFloorZone}
+        isDrawingTerrace={isDrawingTerrace}
         roomPanelOpen={roomPanelOpen}
         canUndo={canUndo}
         canRedo={canRedo}
@@ -1485,6 +1526,7 @@ export function App() {
             const next = !prev;
             if (next) {
               setIsDrawingFloorZone(false);
+              setIsDrawingTerrace(false);
               setIsCalibratingPlan(false);
               setViewMode('top');
               showStatus('Кликни по плана за стени. Esc за край.');
@@ -1501,21 +1543,44 @@ export function App() {
             return;
           }
           setActiveTool('select');
-          setIsDrawingFloorZone((prev) => {
-            const next = !prev;
-            if (next) {
-              setIsDrawingWalls(false);
-              setIsCalibratingPlan(false);
-              setViewMode('top');
-              showStatus(
-                'Очертай ъглите на подовата зона и затвори в първата точка.'
-              );
-            } else {
-              setZoneDraftPoints([]);
-              setHoverPoint(null);
-            }
-            return next;
-          });
+          if (isDrawingFloorZone && !isDrawingTerrace) {
+            setIsDrawingFloorZone(false);
+            setZoneDraftPoints([]);
+            setHoverPoint(null);
+          } else {
+            setIsDrawingWalls(false);
+            setIsCalibratingPlan(false);
+            setIsDrawingTerrace(false);
+            setZoneDraftPoints([]);
+            setIsDrawingFloorZone(true);
+            setViewMode('top');
+            showStatus(
+              'Очертай ъглите на подовата зона и затвори в първата точка.'
+            );
+          }
+        }}
+        onToggleDrawTerrace={() => {
+          if (!currentUser) {
+            setAuthModalOpen(true);
+            return;
+          }
+          setActiveTool('select');
+          if (isDrawingTerrace) {
+            setIsDrawingTerrace(false);
+            setIsDrawingFloorZone(false);
+            setZoneDraftPoints([]);
+            setHoverPoint(null);
+          } else {
+            setIsDrawingWalls(false);
+            setIsCalibratingPlan(false);
+            setZoneDraftPoints([]);
+            setIsDrawingFloorZone(true);
+            setIsDrawingTerrace(true);
+            setViewMode('top');
+            showStatus(
+              '🏖 Очертай контура на терасата и затвори в първата точка (автоматичен парапет на свободните страни).'
+            );
+          }
         }}
         onToggleRoomPanel={() => {
           if (!currentUser) {

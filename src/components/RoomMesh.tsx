@@ -9,8 +9,10 @@ import type {
   TransformTool,
 } from '../types/editor';
 import {
+  createDefaultTerraceRailing,
   findClosedRoomPolygons,
   getEffectiveWallOpenings,
+  getTerraceRailingSegments,
   getWallEndCapColors,
   getWallJointExtensions,
   isSameSurface,
@@ -23,6 +25,8 @@ import type {
   SelectedWallVertex,
   StandaloneOpening,
   SurfaceTarget,
+  TerraceRailingConfig,
+  TerraceRailingSegment,
   WallOpening,
   WallSegment,
   WallSide,
@@ -141,7 +145,6 @@ function snapPointDetailed(
   ignoreWallId?: string,
   ignoreEndKey?: 'start' | 'end'
 ): SnapResult {
-  // 1. Приоритет: съществуващи краища на стени или начални точки от текущата верига
   let bestEndpointDist = 0.22;
   let bestEndpoint: [number, number] | null = null;
 
@@ -172,7 +175,6 @@ function snapPointDetailed(
     return { point: bestEndpoint, snapKind: 'endpoint' };
   }
 
-  // 2. Втори приоритет: прилепване по тялото на съществуваща стена (за Т-образни връзки)
   let bestWallDist = 0.16;
   let bestWallPt: [number, number] | null = null;
   for (const w of walls) {
@@ -188,7 +190,6 @@ function snapPointDetailed(
     return { point: bestWallPt, snapKind: 'wall' };
   }
 
-  // 3. Стандартен грид през 5 см
   return {
     point: [
       Number(snapCoord(rawX, 0.05).toFixed(3)),
@@ -208,10 +209,6 @@ function snapPointToRoom(
   return snapPointDetailed(rawX, rawZ, walls, [], ignoreWallId, ignoreEndKey).point;
 }
 
-/**
- * Прилепване през 15 градуса спрямо предходната точка при чертаене на стени,
- * като запазва възможността за директно затваряне в съществуващ ъгъл или стена.
- */
 function computeWallDrawCursorPoint(
   rawX: number,
   rawZ: number,
@@ -918,10 +915,8 @@ function WallSegmentItem({
           </mesh>
         ))}
 
-        {/* По време на чертаене крием невидимите плоскости за селекция на стени */}
         {!isInteractiveFloorMode && (
           <>
-            {/* Front (+Z) — по изрязаните парчета, за да не блокира клика върху врати/прозорци */}
             {pieces.map((p) => (
               <mesh
                 key={`hit-front-${p.key}`}
@@ -939,7 +934,6 @@ function WallSegmentItem({
               </mesh>
             ))}
 
-            {/* Back (-Z) — по изрязаните парчета */}
             {pieces.map((p) => (
               <mesh
                 key={`hit-back-${p.key}`}
@@ -958,7 +952,6 @@ function WallSegmentItem({
               </mesh>
             ))}
 
-            {/* End (+X) */}
             <mesh
               position={[renderedLength / 2 + 0.004, wallHeight / 2, 0]}
               rotation={[0, Math.PI / 2, 0]}
@@ -974,7 +967,6 @@ function WallSegmentItem({
               <meshBasicMaterial transparent opacity={0} depthWrite={false} />
             </mesh>
 
-            {/* Start (-X) */}
             <mesh
               position={[-renderedLength / 2 - 0.004, wallHeight / 2, 0]}
               rotation={[0, -Math.PI / 2, 0]}
@@ -1079,8 +1071,212 @@ function WallSegmentItem({
   );
 }
 
+/* =========================================================================
+   ПРЕДВАРИТЕЛНО ГЕНЕРИРАНИ 3D ПАРАПЕТИ ЗА ТЕРАСИ
+   ========================================================================= */
+
+function TerraceRailingSegmentMesh({
+  segment,
+  railing,
+  isTopView,
+}: {
+  segment: TerraceRailingSegment;
+  railing: TerraceRailingConfig;
+  isTopView: boolean;
+}) {
+  const dx = segment.end[0] - segment.start[0];
+  const dz = segment.end[1] - segment.start[1];
+  const length = Math.max(0.08, Math.hypot(dx, dz));
+  const angleRad = Math.atan2(dz, dx);
+  const midX = (segment.start[0] + segment.end[0]) / 2;
+  const midZ = (segment.start[1] + segment.end[1]) / 2;
+
+  const h = isTopView ? 0.24 : Math.max(0.5, Math.min(2.2, railing.heightM || 1.05));
+  const style = railing.style || 'glass';
+  const mainColor = railing.color || (style === 'solid' ? '#f1f5f9' : '#334155');
+  const glassTint = railing.glassTint || '#bae6fd';
+  const glassOpacity =
+    typeof railing.glassOpacity === 'number' ? railing.glassOpacity : 0.34;
+
+  // Разпределение на междинни колонки през ~1.20 м
+  const postPositions = useMemo(() => {
+    const numSpans = Math.max(1, Math.round(length / 1.2));
+    const list: number[] = [];
+    for (let i = 0; i <= numSpans; i++) {
+      list.push(-length / 2 + (length * i) / numSpans);
+    }
+    return list;
+  }, [length]);
+
+  // Разпределение на вертикални метални пръчки през ~11 см
+  const balusterPositions = useMemo(() => {
+    if (style !== 'metal-bars') return [];
+    const count = Math.max(2, Math.floor(length / 0.11));
+    const list: number[] = [];
+    for (let i = 1; i < count; i++) {
+      list.push(-length / 2 + (length * i) / count);
+    }
+    return list;
+  }, [length, style]);
+
+  if (style === 'solid') {
+    const wallT = 0.14;
+    const capH = 0.045;
+    const bodyH = Math.max(0.2, h - capH);
+
+    return (
+      <group position={[midX, 0, midZ]} rotation={[0, -angleRad, 0]}>
+        {/* Плътен зидан / панелен парапет */}
+        <mesh position={[0, bodyH / 2, 0]} castShadow receiveShadow>
+          <boxGeometry args={[length + wallT * 0.6, bodyH, wallT]} />
+          <meshStandardMaterial color={mainColor} roughness={0.82} metalness={0.04} />
+        </mesh>
+        {/* Горен бордюр / шапка (перваз) */}
+        <mesh position={[0, bodyH + capH / 2, 0]} castShadow receiveShadow>
+          <boxGeometry args={[length + wallT + 0.04, capH, wallT + 0.05]} />
+          <meshStandardMaterial color="#cbd5e1" roughness={0.55} metalness={0.12} />
+        </mesh>
+      </group>
+    );
+  }
+
+  if (style === 'metal-bars') {
+    const postSize = 0.045;
+    const railH = 0.035;
+    const bottomRailY = 0.08;
+    const topRailY = h - railH / 2;
+    const barH = Math.max(0.1, topRailY - bottomRailY);
+
+    return (
+      <group position={[midX, 0, midZ]} rotation={[0, -angleRad, 0]}>
+        {/* Основни носещи колонки */}
+        {postPositions.map((px, idx) => (
+          <mesh key={`post-${idx}`} position={[px, h / 2, 0]} castShadow>
+            <boxGeometry args={[postSize, h, postSize]} />
+            <meshStandardMaterial
+              color={mainColor}
+              roughness={0.4}
+              metalness={0.75}
+            />
+          </mesh>
+        ))}
+
+        {/* Горна ръкохватка */}
+        <mesh position={[0, topRailY, 0]} castShadow>
+          <boxGeometry args={[length + postSize, railH, 0.055]} />
+          <meshStandardMaterial
+            color={mainColor}
+            roughness={0.35}
+            metalness={0.8}
+          />
+        </mesh>
+
+        {/* Долна хоризонтална шина */}
+        <mesh position={[0, bottomRailY, 0]} castShadow>
+          <boxGeometry args={[length, 0.025, 0.035]} />
+          <meshStandardMaterial
+            color={mainColor}
+            roughness={0.4}
+            metalness={0.75}
+          />
+        </mesh>
+
+        {/* Вертикални пръчки */}
+        {!isTopView &&
+          balusterPositions.map((bx, idx) => (
+            <mesh
+              key={`bar-${idx}`}
+              position={[bx, bottomRailY + barH / 2, 0]}
+              castShadow
+            >
+              <boxGeometry args={[0.014, barH, 0.014]} />
+              <meshStandardMaterial
+                color={mainColor}
+                roughness={0.42}
+                metalness={0.75}
+              />
+            </mesh>
+          ))}
+      </group>
+    );
+  }
+
+  // 'glass' (безрамково/точково стъкло с ръкохватка) или 'glass-framed' (стъкло в алуминиева рамка)
+  const isFramed = style === 'glass-framed';
+  const postSize = isFramed ? 0.048 : 0.038;
+  const handrailH = 0.036;
+  const bottomShoeH = isFramed ? 0.045 : 0.035;
+  const glassBottomY = bottomShoeH;
+  const glassTopY = h - handrailH;
+  const glassH = Math.max(0.15, glassTopY - glassBottomY);
+
+  return (
+    <group position={[midX, 0, midZ]} rotation={[0, -angleRad, 0]}>
+      {/* Долен профил / обувка */}
+      <mesh position={[0, bottomShoeH / 2, 0]} castShadow receiveShadow>
+        <boxGeometry args={[length + postSize, bottomShoeH, 0.05]} />
+        <meshStandardMaterial
+          color={mainColor}
+          roughness={0.35}
+          metalness={0.82}
+        />
+      </mesh>
+
+      {/* Носещи колонки */}
+      {postPositions.map((px, idx) => (
+        <mesh key={`gpost-${idx}`} position={[px, h / 2, 0]} castShadow>
+          <boxGeometry args={[postSize, h, postSize]} />
+          <meshStandardMaterial
+            color={mainColor}
+            roughness={0.35}
+            metalness={0.82}
+          />
+        </mesh>
+      ))}
+
+      {/* Горна ръкохватка */}
+      <mesh position={[0, h - handrailH / 2, 0]} castShadow>
+        <boxGeometry args={[length + postSize + 0.02, handrailH, 0.06]} />
+        <meshStandardMaterial
+          color={mainColor}
+          roughness={0.3}
+          metalness={0.85}
+        />
+      </mesh>
+
+      {/* Средна хоризонтална греда при glass-framed */}
+      {isFramed && !isTopView && (
+        <mesh position={[0, glassBottomY + glassH * 0.5, 0]}>
+          <boxGeometry args={[length, 0.025, 0.035]} />
+          <meshStandardMaterial
+            color={mainColor}
+            roughness={0.35}
+            metalness={0.82}
+          />
+        </mesh>
+      )}
+
+      {/* Закалено стъкло */}
+      {!isTopView && (
+        <mesh position={[0, glassBottomY + glassH / 2, 0]}>
+          <boxGeometry args={[Math.max(0.05, length - 0.02), glassH, 0.014]} />
+          <meshPhysicalMaterial
+            color={glassTint}
+            transparent
+            opacity={glassOpacity}
+            roughness={0.08}
+            metalness={0.08}
+            transmission={0.5}
+          />
+        </mesh>
+      )}
+    </group>
+  );
+}
+
 interface FloorZoneItemProps {
   zone: FloorZone;
+  allWalls: WallSegment[];
   textures: CatalogTexture[];
   ceilingHeightM: number;
   isTopView: boolean;
@@ -1097,6 +1293,7 @@ interface FloorZoneItemProps {
 
 function FloorZoneItem({
   zone,
+  allWalls,
   textures,
   ceilingHeightM,
   isTopView,
@@ -1112,9 +1309,14 @@ function FloorZoneItem({
 }: FloorZoneItemProps) {
   const [hovered, setHovered] = useState(false);
 
-  const { geometry, widthM, depthM } = useMemo(() => {
+  const isTerrace = Boolean(zone.isTerrace);
+  const slabThickness = isTerrace
+    ? Math.max(0.05, zone.slabThicknessM ?? 0.14)
+    : 0;
+
+  const { geometry, slabGeometry, widthM, depthM } = useMemo(() => {
     if (zone.points.length < 3) {
-      return { geometry: null, widthM: 1, depthM: 1 };
+      return { geometry: null, slabGeometry: null, widthM: 1, depthM: 1 };
     }
 
     let minX = Infinity;
@@ -1150,18 +1352,30 @@ function FloorZoneItem({
     geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geom.computeVertexNormals();
 
+    let extrudeGeom: THREE.ExtrudeGeometry | null = null;
+    if (isTerrace && slabThickness > 0.01) {
+      extrudeGeom = new THREE.ExtrudeGeometry(shape, {
+        depth: slabThickness,
+        bevelEnabled: false,
+      });
+      extrudeGeom.rotateX(-Math.PI / 2);
+      extrudeGeom.computeVertexNormals();
+    }
+
     return {
       geometry: geom,
+      slabGeometry: extrudeGeom,
       widthM: Math.max(0.2, maxX - minX),
       depthM: Math.max(0.2, maxZ - minZ),
     };
-  }, [zone.points]);
+  }, [zone.points, isTerrace, slabThickness]);
 
   useEffect(() => {
     return () => {
       geometry?.dispose();
+      slabGeometry?.dispose();
     };
-  }, [geometry]);
+  }, [geometry, slabGeometry]);
 
   const zoneTex = useMemo(
     () => textures.find((t) => t.id === zone.textureId) ?? null,
@@ -1169,7 +1383,7 @@ function FloorZoneItem({
   );
 
   const mat = usePbrSurfaceMaterial({
-    color: zone.color || '#b08968',
+    color: zone.color || (isTerrace ? '#94a3b8' : '#b08968'),
     texture: zoneTex,
     surfaceWidthM: 1,
     surfaceHeightM: 1,
@@ -1177,9 +1391,23 @@ function FloorZoneItem({
       ...zone.uvw,
       rotationDeg: zone.uvw?.rotationDeg ?? zone.textureRotationDeg ?? 0,
     },
-    defaultRoughness: zone.roughness ?? 0.55,
+    defaultRoughness: zone.roughness ?? (isTerrace ? 0.72 : 0.55),
     defaultMetalness: zone.metalness ?? 0.05,
   });
+
+  const railingSegments = useMemo(() => {
+    if (!isTerrace) return [];
+    const effectiveZone: FloorZone = {
+      ...zone,
+      railing: zone.railing ?? createDefaultTerraceRailing('glass'),
+    };
+    return getTerraceRailingSegments(effectiveZone, allWalls);
+  }, [isTerrace, zone, allWalls]);
+
+  const activeRailing = useMemo(
+    () => zone.railing ?? createDefaultTerraceRailing('glass'),
+    [zone.railing]
+  );
 
   if (!geometry || widthM <= 0 || depthM <= 0) return null;
 
@@ -1201,9 +1429,26 @@ function FloorZoneItem({
 
   return (
     <group>
+      {/* Конзолна стоманобетонна / облицована плоча под терасата */}
+      {isTerrace && slabGeometry && (
+        <mesh
+          geometry={slabGeometry}
+          position={[0, -slabThickness + 0.003, 0]}
+          castShadow
+          receiveShadow
+        >
+          <meshStandardMaterial
+            color="#cbd5e1"
+            roughness={0.85}
+            metalness={0.05}
+          />
+        </mesh>
+      )}
+
+      {/* Горна повърхност на пода / настилка на терасата */}
       <mesh
         geometry={geometry}
-        position={[0, 0.004, 0]}
+        position={[0, 0.005, 0]}
         receiveShadow
         onClick={(e) => {
           if (isInteractiveFloorMode) return;
@@ -1246,6 +1491,19 @@ function FloorZoneItem({
         />
       </mesh>
 
+      {/* Парапети по свободните краища на терасата */}
+      {isTerrace &&
+        activeRailing.enabled &&
+        railingSegments.map((seg) => (
+          <TerraceRailingSegmentMesh
+            key={`rail-${zone.id}-${seg.edgeIndex}`}
+            segment={seg}
+            railing={activeRailing}
+            isTopView={isTopView}
+          />
+        ))}
+
+      {/* Манипулатори на ъглите при селектирана зона / тераса */}
       {!isInteractiveFloorMode &&
         isSelected &&
         zone.points.map((pt, idx) => {
@@ -1264,8 +1522,10 @@ function FloorZoneItem({
             >
               <sphereGeometry args={[isVSelected ? 0.13 : 0.095, 16, 16]} />
               <meshStandardMaterial
-                color={isVSelected ? '#f59e0b' : '#10b981'}
-                emissive={isVSelected ? '#d97706' : '#059669'}
+                color={isVSelected ? '#f59e0b' : isTerrace ? '#0ea5e9' : '#10b981'}
+                emissive={
+                  isVSelected ? '#d97706' : isTerrace ? '#0284c7' : '#059669'
+                }
                 emissiveIntensity={0.45}
               />
             </mesh>
@@ -1825,7 +2085,7 @@ export function RoomMesh({
 
   return (
     <group>
-      {/* 2D/3D ПИВОТ (TransformControls) за селектиран връх на стена, под или отвор */}
+      {/* 2D/3D ПИВОТ (TransformControls) за селектиран връх на стена, под, тераса или отвор */}
       {activePivotInfo && !isInteractiveFloorMode && (
         <>
           <group ref={setPivotTarget} position={activePivotInfo.position} />
@@ -1884,7 +2144,7 @@ export function RoomMesh({
         <meshStandardMaterial color="#1e293b" roughness={0.95} metalness={0.02} />
       </mesh>
 
-      {/* По време на чертаене показваме меки индикатори върху всички съществуващи краища на стени */}
+      {/* Индикатори върху краищата на стени при чертаене */}
       {isInteractiveFloorMode &&
         activeWalls.map((w) => (
           <group key={`snap-anchors-${w.id}`}>
@@ -1986,11 +2246,12 @@ export function RoomMesh({
         />
       ))}
 
-      {/* Подови зони */}
+      {/* Подови зони и Тераси с парапети */}
       {activeZones.map((zone) => (
         <FloorZoneItem
           key={zone.id}
           zone={zone}
+          allWalls={activeWalls}
           textures={textures}
           ceilingHeightM={room.ceilingHeightM}
           isTopView={isTopView}
@@ -2130,7 +2391,7 @@ export function RoomMesh({
         />
       ))}
 
-      {/* Таван */}
+      {/* Таван (само над вътрешните помещения, никога над терасите) */}
       {ceilingGeometries.map((geom, idx) => (
         <mesh
           key={`ceiling-${idx}`}

@@ -7,8 +7,11 @@ import type {
   SceneObject,
 } from '../types/editor';
 import {
+  createDefaultTerraceRailing,
+  getTerraceRailingSegments,
   getWallAngleDeg,
   getWallLengthM,
+  isEdgeAdjacentToWalls,
   isOpeningModelCategory,
 } from '../types/room';
 import type {
@@ -21,6 +24,7 @@ import type {
   SelectedWallVertex,
   StandaloneOpening,
   SurfaceTarget,
+  TerraceRailingStyle,
   WallOpening,
   WallSegment,
 } from '../types/room';
@@ -139,6 +143,13 @@ const SWING_OPTIONS: { value: DoorSwing; label: string }[] = [
   { value: 'right-out', label: 'Дясна навън' },
 ];
 
+const RAILING_STYLE_OPTIONS: { value: TerraceRailingStyle; label: string }[] = [
+  { value: 'glass', label: 'Стъклен (с ръкохватка)' },
+  { value: 'glass-framed', label: 'Стъклен с пълна рамка' },
+  { value: 'solid', label: 'Плътен зидан / панелен' },
+  { value: 'metal-bars', label: 'Метален с вертикални пръчки' },
+];
+
 const WALL_SIDE_LABELS: Record<'front' | 'back' | 'start' | 'end', string> = {
   front: 'Лице',
   back: 'Гръб',
@@ -149,7 +160,8 @@ const WALL_SIDE_LABELS: Record<'front' | 'back' | 'start' | 'end', string> = {
 function describeSurface(room: RoomConfig, target: SurfaceTarget): string {
   if (target.kind === 'floor') {
     const zone = (room.floorZones ?? []).find((z) => z.id === target.zoneId);
-    return zone ? `Под: ${zone.name}` : 'Подова зона';
+    if (!zone) return 'Подова зона';
+    return `${zone.isTerrace ? 'Тераса' : 'Под'}: ${zone.name}`;
   }
   const idx = room.walls.findIndex((w) => w.id === target.wallId);
   const label = idx >= 0 ? `Стена #${idx + 1}` : 'Стена';
@@ -195,10 +207,6 @@ function isSlotAllowedByModel(
   );
 }
 
-/**
- * Поле за свободно въвеждане на числа: позволява пълно изтриване и редакция
- * без презаписване по време на писане; прилага стойността при Enter или onBlur.
- */
 function BufferedNumberInput({
   value,
   disabled,
@@ -465,6 +473,23 @@ export function RightInspector({
       selectedObject
   );
 
+  const activeZoneRailing = selectedFloorZone
+    ? selectedFloorZone.railing ?? createDefaultTerraceRailing('glass')
+    : null;
+
+  const activeZoneRailingSegments =
+    selectedFloorZone && selectedFloorZone.isTerrace
+      ? getTerraceRailingSegments(
+          { ...selectedFloorZone, railing: activeZoneRailing! },
+          room.walls
+        )
+      : [];
+
+  const totalRailingLengthM = activeZoneRailingSegments.reduce(
+    (sum, s) => sum + s.lengthM,
+    0
+  );
+
   return (
     <aside className="sidebar-right">
       <div className="panel-header">
@@ -475,7 +500,7 @@ export function RightInspector({
       </div>
 
       <div className="panel-body">
-        {/* 1. ИЗБРАНИ ПОВЪРХНОСТИ (СТЕНИ / ПОДОВИ ЗОНИ) */}
+        {/* 1. ИЗБРАНИ ПОВЪРХНОСТИ (СТЕНИ / ПОДОВИ ЗОНИ / ТЕРАСИ) */}
         {selectedSurfaces.length > 0 && (
           <div
             style={{
@@ -1307,12 +1332,14 @@ export function RightInspector({
           </div>
         )}
 
-        {/* 4. ИЗБРАНА ПОДОВА ЗОНА И РЕДАКЦИЯ НА ЪГЛИ */}
+        {/* 4. ИЗБРАНА ПОДОВА ЗОНА ИЛИ ТЕРАСА С ПАРАПЕТ */}
         {selectedFloorZone && (
           <div
             style={{
               backgroundColor: '#0f172a',
-              border: '1px solid #f59e0b',
+              border: `1px solid ${
+                selectedFloorZone.isTerrace ? '#0ea5e9' : '#f59e0b'
+              }`,
               borderRadius: '6px',
               padding: '10px',
               display: 'flex',
@@ -1329,9 +1356,14 @@ export function RightInspector({
             >
               <span
                 className="section-label"
-                style={{ color: '#fbbf24', marginBottom: 0 }}
+                style={{
+                  color: selectedFloorZone.isTerrace ? '#38bdf8' : '#fbbf24',
+                  marginBottom: 0,
+                }}
               >
-                Подова зона ({selectedFloorZone.points.length} ъгъла)
+                {selectedFloorZone.isTerrace
+                  ? `🏖 Тераса / Балкон (${selectedFloorZone.points.length} ъгъла)`
+                  : `Подова зона (${selectedFloorZone.points.length} ъгъла)`}
               </span>
               <div style={{ display: 'flex', gap: '4px' }}>
                 <button
@@ -1354,7 +1386,11 @@ export function RightInspector({
             </div>
 
             <div className="axis-field">
-              <span>Име на зоната (напр. Хол, Кухня, Коридор)</span>
+              <span>
+                {selectedFloorZone.isTerrace
+                  ? 'Име на терасата (напр. Тераса Юг, Балкон)'
+                  : 'Име на зоната (напр. Хол, Кухня, Коридор)'}
+              </span>
               <input
                 type="text"
                 className="input-control"
@@ -1367,6 +1403,337 @@ export function RightInspector({
               />
             </div>
 
+            {/* Превключвател Подова зона <-> Тераса */}
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                backgroundColor: '#020617',
+                border: '1px solid #1e293b',
+                borderRadius: '5px',
+                padding: '6px 8px',
+                fontSize: '11px',
+                color: '#e2e8f0',
+                cursor: 'pointer',
+              }}
+            >
+              <span>🏖 Третирай като тераса (плоча + парапет)</span>
+              <input
+                type="checkbox"
+                checked={Boolean(selectedFloorZone.isTerrace)}
+                onChange={(e) => {
+                  const nextIsTerrace = e.target.checked;
+                  onUpdateFloorZone(selectedFloorZone.id, {
+                    isTerrace: nextIsTerrace,
+                    slabThicknessM:
+                      selectedFloorZone.slabThicknessM ?? 0.14,
+                    railing: nextIsTerrace
+                      ? selectedFloorZone.railing ??
+                        createDefaultTerraceRailing('glass')
+                      : selectedFloorZone.railing,
+                  });
+                }}
+              />
+            </label>
+
+            {/* НАСТРОЙКИ НА ПАРАПЕТА И ПЛОЧАТА НА ТЕРАСАТА */}
+            {selectedFloorZone.isTerrace && activeZoneRailing && (
+              <div
+                style={{
+                  backgroundColor: '#082032',
+                  border: '1px solid #0284c7',
+                  borderRadius: '5px',
+                  padding: '8px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '7px',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: 700,
+                      color: '#7dd3fc',
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    3D Парапет ({totalRailingLengthM.toFixed(2)} л.м.)
+                  </span>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      fontSize: '11px',
+                      color: '#e0f2fe',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={activeZoneRailing.enabled}
+                      onChange={(e) =>
+                        onUpdateFloorZone(selectedFloorZone.id, {
+                          railing: {
+                            ...activeZoneRailing,
+                            enabled: e.target.checked,
+                          },
+                        })
+                      }
+                    />
+                    Активен
+                  </label>
+                </div>
+
+                {activeZoneRailing.enabled && (
+                  <>
+                    <div className="axis-field">
+                      <span>Модел / Стил парапет</span>
+                      <select
+                        className="input-control"
+                        value={activeZoneRailing.style}
+                        onChange={(e) => {
+                          const nextStyle = e.target
+                            .value as TerraceRailingStyle;
+                          onUpdateFloorZone(selectedFloorZone.id, {
+                            railing: {
+                              ...activeZoneRailing,
+                              style: nextStyle,
+                              color:
+                                nextStyle === 'solid'
+                                  ? '#f1f5f9'
+                                  : activeZoneRailing.color === '#f1f5f9'
+                                    ? '#334155'
+                                    : activeZoneRailing.color,
+                            },
+                          });
+                        }}
+                      >
+                        {RAILING_STYLE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div
+                      className="axis-grid"
+                      style={{ gridTemplateColumns: '1fr 1fr' }}
+                    >
+                      <div className="axis-field">
+                        <span>Височина (м)</span>
+                        <BufferedNumberInput
+                          step={0.05}
+                          min={0.5}
+                          max={2.2}
+                          value={activeZoneRailing.heightM}
+                          onCommit={(raw) => {
+                            const h = Math.max(
+                              0.5,
+                              Math.min(2.2, parseFloat(raw) || 1.05)
+                            );
+                            onUpdateFloorZone(selectedFloorZone.id, {
+                              railing: {
+                                ...activeZoneRailing,
+                                heightM: h,
+                              },
+                            });
+                          }}
+                        />
+                      </div>
+
+                      <div className="axis-field">
+                        <span>Дебелина плоча (м)</span>
+                        <BufferedNumberInput
+                          step={0.02}
+                          min={0.05}
+                          max={0.5}
+                          value={selectedFloorZone.slabThicknessM ?? 0.14}
+                          onCommit={(raw) => {
+                            const t = Math.max(
+                              0.05,
+                              Math.min(0.5, parseFloat(raw) || 0.14)
+                            );
+                            onUpdateFloorZone(selectedFloorZone.id, {
+                              slabThicknessM: t,
+                            });
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      className="axis-grid"
+                      style={{
+                        gridTemplateColumns:
+                          activeZoneRailing.style === 'glass' ||
+                          activeZoneRailing.style === 'glass-framed'
+                            ? '1fr 1fr'
+                            : '1fr',
+                      }}
+                    >
+                      <div className="axis-field">
+                        <span>
+                          {activeZoneRailing.style === 'solid'
+                            ? 'Цвят на зидарията'
+                            : 'Цвят на профила'}
+                        </span>
+                        <input
+                          type="color"
+                          value={activeZoneRailing.color}
+                          onChange={(e) =>
+                            onUpdateFloorZone(selectedFloorZone.id, {
+                              railing: {
+                                ...activeZoneRailing,
+                                color: e.target.value,
+                              },
+                            })
+                          }
+                          style={{ width: '100%', height: '26px' }}
+                        />
+                      </div>
+
+                      {(activeZoneRailing.style === 'glass' ||
+                        activeZoneRailing.style === 'glass-framed') && (
+                        <div className="axis-field">
+                          <span>Оттенък на стъклото</span>
+                          <input
+                            type="color"
+                            value={activeZoneRailing.glassTint || '#bae6fd'}
+                            onChange={(e) =>
+                              onUpdateFloorZone(selectedFloorZone.id, {
+                                railing: {
+                                  ...activeZoneRailing,
+                                  glassTint: e.target.value,
+                                },
+                              })
+                            }
+                            style={{ width: '100%', height: '26px' }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        fontSize: '10.5px',
+                        color: '#bae6fd',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span>Без парапет по страни, допрени до стена</span>
+                      <input
+                        type="checkbox"
+                        checked={
+                          activeZoneRailing.skipWallAdjacentEdges !== false
+                        }
+                        onChange={(e) =>
+                          onUpdateFloorZone(selectedFloorZone.id, {
+                            railing: {
+                              ...activeZoneRailing,
+                              skipWallAdjacentEdges: e.target.checked,
+                            },
+                          })
+                        }
+                      />
+                    </label>
+
+                    {/* Индивидуален контрол на парапета по всяка страна на терасата */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '3px',
+                        borderTop: '1px solid #0369a1',
+                        paddingTop: '5px',
+                      }}
+                    >
+                      <span style={{ fontSize: '10px', color: '#7dd3fc' }}>
+                        Страни на терасата (вкл./изкл. парапет):
+                      </span>
+                      {selectedFloorZone.points.map((ptA, idx) => {
+                        const ptB =
+                          selectedFloorZone.points[
+                            (idx + 1) % selectedFloorZone.points.length
+                          ];
+                        const edgeLen = Math.hypot(
+                          ptB[0] - ptA[0],
+                          ptB[1] - ptA[1]
+                        );
+                        const touchesWall =
+                          activeZoneRailing.skipWallAdjacentEdges !== false &&
+                          isEdgeAdjacentToWalls(ptA, ptB, room.walls);
+                        const disabledSet = new Set(
+                          activeZoneRailing.disabledEdgeIndices ?? []
+                        );
+                        const isManuallyDisabled = disabledSet.has(idx);
+                        const isEdgeRailingActive =
+                          !touchesWall && !isManuallyDisabled;
+
+                        return (
+                          <label
+                            key={`edge-rail-${idx}`}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              fontSize: '10.5px',
+                              color: touchesWall ? '#64748b' : '#e0f2fe',
+                              padding: '2px 4px',
+                              borderRadius: '3px',
+                              backgroundColor: '#041320',
+                            }}
+                          >
+                            <span>
+                              Страна #{idx + 1}→#
+                              {((idx + 1) % selectedFloorZone.points.length) + 1}{' '}
+                              ({edgeLen.toFixed(2)} м)
+                              {touchesWall ? ' · до стена' : ''}
+                            </span>
+                            <input
+                              type="checkbox"
+                              disabled={touchesWall}
+                              checked={isEdgeRailingActive}
+                              onChange={(e) => {
+                                const nextDisabled = new Set(
+                                  activeZoneRailing.disabledEdgeIndices ?? []
+                                );
+                                if (e.target.checked) {
+                                  nextDisabled.delete(idx);
+                                } else {
+                                  nextDisabled.add(idx);
+                                }
+                                onUpdateFloorZone(selectedFloorZone.id, {
+                                  railing: {
+                                    ...activeZoneRailing,
+                                    disabledEdgeIndices: Array.from(
+                                      nextDisabled
+                                    ),
+                                  },
+                                });
+                              }}
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
             <div
               style={{
                 display: 'flex',
@@ -1377,7 +1744,9 @@ export function RightInspector({
               }}
             >
               <div className="section-label" style={{ marginBottom: 0 }}>
-                Ъгли на подовата зона (влачи в 3D/2D или редактирай)
+                Ъгли на{' '}
+                {selectedFloorZone.isTerrace ? 'терасата' : 'подовата зона'}{' '}
+                (влачи в 3D/2D или редактирай)
               </div>
 
               {selectedFloorZone.points.map((pt, idx) => {
@@ -1872,7 +2241,7 @@ export function RightInspector({
         {/* ПРАЗЕН ИНСПЕКТОР + ПЪЛЕН СПИСЪК НА ЕЛЕМЕНТИТЕ В СЦЕНАТА */}
         {!hasActiveSelection && (
           <div className="empty-state-box">
-            Кликни върху стена, под, врата или мебел в 3D/2D изгледа, за да видиш и редактираш свойствата му.
+            Кликни върху стена, под, тераса, врата или мебел в 3D/2D изгледа, за да видиш и редактираш свойствата му.
           </div>
         )}
 
@@ -1952,11 +2321,11 @@ export function RightInspector({
                 />
               </div>
 
-              {/* Подови зони */}
+              {/* Подови зони и Тераси */}
               {(room.floorZones ?? []).length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                   <span style={{ fontSize: '10px', color: '#64748b' }}>
-                    Подови зони:
+                    Подови зони и тераси:
                   </span>
                   {(room.floorZones ?? []).map((z) => (
                     <button
@@ -1966,7 +2335,7 @@ export function RightInspector({
                       style={{ textAlign: 'left', fontSize: '11px', padding: '4px 6px' }}
                       onClick={() => onSelectFloorZone(z.id)}
                     >
-                      ⬡ {z.name}
+                      {z.isTerrace ? '🏖' : '⬡'} {z.name}
                     </button>
                   ))}
                 </div>

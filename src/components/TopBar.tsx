@@ -15,6 +15,7 @@ export interface TopBarProps {
   viewMode: ViewportCameraMode;
   isDrawingWalls: boolean;
   isDrawingFloorZone: boolean;
+  isDrawingTerrace?: boolean;
   roomPanelOpen: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -32,6 +33,7 @@ export interface TopBarProps {
   onToggleViewMode: (mode: ViewportCameraMode) => void;
   onToggleDrawWalls: () => void;
   onToggleDrawFloorZone: () => void;
+  onToggleDrawTerrace?: () => void;
   onToggleRoomPanel: () => void;
   onOpenBomModal: () => void;
   onOpenExportRenderModal?: () => void;
@@ -57,6 +59,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   viewMode,
   isDrawingWalls,
   isDrawingFloorZone,
+  isDrawingTerrace = false,
   roomPanelOpen,
   canUndo,
   canRedo,
@@ -74,6 +77,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleViewMode,
   onToggleDrawWalls,
   onToggleDrawFloorZone,
+  onToggleDrawTerrace,
   onToggleRoomPanel,
   onOpenBomModal,
   onOpenExportRenderModal,
@@ -196,7 +200,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <button
           type="button"
-          className={`btn ${isDrawingFloorZone ? 'btn-active' : ''}`}
+          className={`btn ${isDrawingFloorZone && !isDrawingTerrace ? 'btn-active' : ''}`}
           onClick={() => {
             if (isGuest) {
               onOpenAuthModal();
@@ -212,8 +216,31 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           {isGuest
             ? '🔒 Подова зона'
-            : `⬡ ${isDrawingFloorZone ? 'Затвори зона' : 'Подова зона'}`}
+            : `⬡ ${isDrawingFloorZone && !isDrawingTerrace ? 'Затвори зона' : 'Подова зона'}`}
         </button>
+
+        {onToggleDrawTerrace && (
+          <button
+            type="button"
+            className={`btn ${isDrawingTerrace ? 'btn-active' : ''}`}
+            onClick={() => {
+              if (isGuest) {
+                onOpenAuthModal();
+                return;
+              }
+              onToggleDrawTerrace();
+            }}
+            title={
+              isGuest
+                ? 'Влезте в профил, за да добавяте тераси'
+                : 'Очертай тераса / балкон с автоматичен 3D парапет (стъклен, плътен или метален)'
+            }
+          >
+            {isGuest
+              ? '🔒 Тераса'
+              : `🏖 ${isDrawingTerrace ? 'Затвори тераса' : 'Тераса'}`}
+          </button>
+        )}
 
         <button
           type="button"

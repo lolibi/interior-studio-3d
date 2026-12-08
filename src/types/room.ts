@@ -2,6 +2,30 @@ export type OpeningType = 'door' | 'window';
 export type DoorSwing = 'left-in' | 'right-in' | 'left-out' | 'right-out';
 export type WallSide = 'front' | 'back' | 'start' | 'end';
 
+export type TerraceRailingStyle =
+  | 'glass'
+  | 'glass-framed'
+  | 'solid'
+  | 'metal-bars';
+
+export interface TerraceRailingConfig {
+  enabled: boolean;
+  style: TerraceRailingStyle;
+  heightM: number;
+  color: string;
+  glassTint?: string;
+  glassOpacity?: number;
+  skipWallAdjacentEdges?: boolean;
+  disabledEdgeIndices?: number[];
+}
+
+export interface TerraceRailingSegment {
+  edgeIndex: number;
+  start: [number, number];
+  end: [number, number];
+  lengthM: number;
+}
+
 export type SurfaceTarget =
   | { kind: 'wall'; wallId: string; side: WallSide }
   | { kind: 'floor'; zoneId: string };
@@ -93,6 +117,106 @@ export interface FloorZone {
   textureId?: string | null;
   textureRotationDeg?: number;
   uvw?: CustomUvwSettings;
+  /** Маркира подовата зона като тераса / балкон / веранда */
+  isTerrace?: boolean;
+  /** Дебелина на конзолната плоча на терасата в метри (по подразбиране 0.14 м) */
+  slabThicknessM?: number;
+  /** Настройки на парапета по периметъра на терасата */
+  railing?: TerraceRailingConfig;
+}
+
+export function createDefaultTerraceRailing(
+  style: TerraceRailingStyle = 'glass'
+): TerraceRailingConfig {
+  return {
+    enabled: true,
+    style,
+    heightM: 1.05,
+    color: style === 'solid' ? '#f1f5f9' : '#334155',
+    glassTint: '#bae6fd',
+    glassOpacity: 0.34,
+    skipWallAdjacentEdges: true,
+    disabledEdgeIndices: [],
+  };
+}
+
+export function isEdgeAdjacentToWalls(
+  a: [number, number],
+  b: [number, number],
+  walls: WallSegment[],
+  extraToleranceM = 0.12
+): boolean {
+  const edgeLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (edgeLen < 0.05) return false;
+
+  const sampleFractions = [0.25, 0.5, 0.75];
+
+  for (const wall of walls) {
+    const wx = wall.end[0] - wall.start[0];
+    const wz = wall.end[1] - wall.start[1];
+    const wLen = Math.hypot(wx, wz);
+    if (wLen < 0.05) continue;
+
+    const ux = wx / wLen;
+    const uz = wz / wLen;
+    const maxPerpDist = Math.max(0.05, wall.thicknessM) / 2 + extraToleranceM;
+
+    let samplesOnWall = 0;
+    for (const t of sampleFractions) {
+      const px = a[0] + (b[0] - a[0]) * t;
+      const pz = a[1] + (b[1] - a[1]) * t;
+      const vx = px - wall.start[0];
+      const vz = pz - wall.start[1];
+
+      const proj = vx * ux + vz * uz;
+      if (proj < -0.08 || proj > wLen + 0.08) continue;
+
+      const perp = Math.abs(-vx * uz + vz * ux);
+      if (perp <= maxPerpDist) {
+        samplesOnWall++;
+      }
+    }
+
+    if (samplesOnWall >= 2) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function getTerraceRailingSegments(
+  zone: FloorZone,
+  walls: WallSegment[]
+): TerraceRailingSegment[] {
+  if (!zone.isTerrace || !zone.railing?.enabled || zone.points.length < 3) {
+    return [];
+  }
+
+  const skipWalls = zone.railing.skipWallAdjacentEdges !== false;
+  const disabledSet = new Set(zone.railing.disabledEdgeIndices ?? []);
+  const segments: TerraceRailingSegment[] = [];
+
+  for (let i = 0; i < zone.points.length; i++) {
+    if (disabledSet.has(i)) continue;
+    const a = zone.points[i];
+    const b = zone.points[(i + 1) % zone.points.length];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len < 0.08) continue;
+
+    if (skipWalls && isEdgeAdjacentToWalls(a, b, walls)) {
+      continue;
+    }
+
+    segments.push({
+      edgeIndex: i,
+      start: a,
+      end: b,
+      lengthM: Number(len.toFixed(3)),
+    });
+  }
+
+  return segments;
 }
 
 export interface WallSegment {

@@ -3,7 +3,9 @@ import {
   findClosedRoomPolygons,
   getEffectiveWallOpenings,
   getWallLengthM,
+  type FloorZone,
   type RoomConfig,
+  type WallSegment,
 } from '../types/room';
 
 export interface Export2DPlanOptions {
@@ -23,6 +25,12 @@ interface Bounds2D {
   maxZ: number;
 }
 
+interface TerraceEdge2D {
+  start: [number, number];
+  end: [number, number];
+  lengthM: number;
+}
+
 function escapeXml(unsafe: string): string {
   return unsafe
     .replace(/&/g, '&amp;')
@@ -30,6 +38,70 @@ function escapeXml(unsafe: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+function pointToSegmentDist2D(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-8) return Math.hypot(px - ax, pz - az);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq));
+  return Math.hypot(px - (ax + t * dx), pz - (az + t * dz));
+}
+
+function getTerraceFreeEdges2D(
+  zone: FloorZone,
+  walls: WallSegment[]
+): TerraceEdge2D[] {
+  if (!zone.isTerrace || zone.points.length < 3) return [];
+  const edges: TerraceEdge2D[] = [];
+
+  for (let i = 0; i < zone.points.length; i++) {
+    const a = zone.points[i];
+    const b = zone.points[(i + 1) % zone.points.length];
+    const lenM = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (lenM < 0.08) continue;
+
+    // Проверяваме дали ръбът лежи плътно до стена на сградата
+    const steps = Math.max(3, Math.ceil(lenM / 0.25));
+    let wallContactSamples = 0;
+
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      const sx = a[0] + (b[0] - a[0]) * t;
+      const sz = a[1] + (b[1] - a[1]) * t;
+
+      const touchesWall = walls.some((w) => {
+        const halfThick = (w.thicknessM || 0.15) / 2 + 0.14;
+        return (
+          pointToSegmentDist2D(
+            sx,
+            sz,
+            w.start[0],
+            w.start[1],
+            w.end[0],
+            w.end[1]
+          ) <= halfThick
+        );
+      });
+
+      if (touchesWall) wallContactSamples++;
+    }
+
+    const totalSamples = Math.max(1, steps - 1);
+    if (wallContactSamples / totalSamples < 0.6) {
+      edges.push({ start: a, end: b, lengthM: lenM });
+    }
+  }
+
+  return edges;
 }
 
 function computePlanBounds(
@@ -58,8 +130,10 @@ function computePlanBounds(
   }
 
   for (const z of room.floorZones ?? []) {
+    const pad = z.isTerrace ? 0.25 : 0;
     for (const pt of z.points) {
-      expand(pt[0], pt[1]);
+      expand(pt[0] - pad, pt[1] - pad);
+      expand(pt[0] + pad, pt[1] + pad);
     }
   }
 
@@ -173,9 +247,10 @@ export function build2DPlanSvg(options: Export2DPlanOptions): string {
   }
   layers.push(`<g id="grid">${gridLines.join('\n')}</g>`);
 
-  // 2. Подови зони и затворени помещения
+  // 2. Подови зони, тераси и затворени помещения
   const closedPolys = findClosedRoomPolygons(room.walls);
   const floorShapes: string[] = [];
+  const railingEls: string[] = [];
 
   for (const poly of closedPolys) {
     if (poly.length < 3) continue;
@@ -190,11 +265,84 @@ export function build2DPlanSvg(options: Export2DPlanOptions): string {
     const ptsAttr = zone.points
       .map((p) => `${toSx(p[0])},${toSy(p[1])}`)
       .join(' ');
-    floorShapes.push(
-      `<polygon points="${ptsAttr}" fill="${escapeXml(zone.color || '#f1f5f9')}" fill-opacity="0.22" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="6 4" />`
-    );
+
+    if (zone.isTerrace) {
+      floorShapes.push(
+        `<polygon points="${ptsAttr}" fill="#e2e8f0" fill-opacity="0.55" stroke="#64748b" stroke-width="2" />`
+      );
+
+      // Архитектурно обозначение на парапета по свободните ръбове на терасата
+      const railingEnabled = zone.railing?.enabled !== false;
+      if (railingEnabled) {
+        const freeEdges = getTerraceFreeEdges2D(zone, room.walls);
+        const railStyle = zone.railing?.style ?? 'glass';
+        const railStroke =
+          railStyle === 'glass' || railStyle === 'glass-framed'
+            ? '#0284c7'
+            : railStyle === 'metal-bars'
+              ? '#1e293b'
+              : '#475569';
+
+        for (const edge of freeEdges) {
+          const x1 = toSx(edge.start[0]);
+          const y1 = toSy(edge.start[1]);
+          const x2 = toSx(edge.end[0]);
+          const y2 = toSy(edge.end[1]);
+
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const pxLen = Math.hypot(dx, dy);
+          if (pxLen < 4) continue;
+
+          const nx = (-dy / pxLen) * 3;
+          const ny = (dx / pxLen) * 3;
+
+          // Двойна архитектурна линия за парапет
+          railingEls.push(
+            `<line x1="${(x1 - nx).toFixed(2)}" y1="${(y1 - ny).toFixed(2)}" x2="${(x2 - nx).toFixed(2)}" y2="${(y2 - ny).toFixed(2)}" stroke="${railStroke}" stroke-width="2.2" />`
+          );
+          railingEls.push(
+            `<line x1="${(x1 + nx).toFixed(2)}" y1="${(y1 + ny).toFixed(2)}" x2="${(x2 + nx).toFixed(2)}" y2="${(y2 + ny).toFixed(2)}" stroke="${railStroke}" stroke-width="2.2" />`
+          );
+
+          // Колони / стойки на парапета
+          const postCount = Math.max(2, Math.round(edge.lengthM / 1.1) + 1);
+          for (let p = 0; p < postCount; p++) {
+            const t = p / (postCount - 1);
+            const px = (x1 + dx * t).toFixed(2);
+            const py = (y1 + dy * t).toFixed(2);
+            railingEls.push(
+              `<circle cx="${px}" cy="${py}" r="3.2" fill="#0f172a" />`
+            );
+          }
+
+          if (showDimensions && edge.lengthM >= 0.3) {
+            const mx = (x1 + x2) / 2;
+            const my = (y1 + y2) / 2;
+            let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+            if (deg > 90) deg -= 180;
+            if (deg < -90) deg += 180;
+
+            railingEls.push(`
+              <g transform="translate(${mx.toFixed(2)}, ${my.toFixed(2)}) rotate(${deg.toFixed(2)})">
+                <rect x="-32" y="-22" width="64" height="17" rx="3" fill="#ffffff" stroke="#94a3b8" stroke-width="1" />
+                <text x="0" y="-13" text-anchor="middle" dominant-baseline="middle" font-family="monospace" font-size="11" font-weight="700" fill="#334155">${edge.lengthM.toFixed(2)} м</text>
+              </g>
+            `);
+          }
+        }
+      }
+    } else {
+      floorShapes.push(
+        `<polygon points="${ptsAttr}" fill="${escapeXml(zone.color || '#f1f5f9')}" fill-opacity="0.22" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="6 4" />`
+      );
+    }
   }
+
   layers.push(`<g id="floors">${floorShapes.join('\n')}</g>`);
+  if (railingEls.length > 0) {
+    layers.push(`<g id="terrace-railings">${railingEls.join('\n')}</g>`);
+  }
 
   // 3. Мебели и обзавеждане (преди стените, за да стоят стените чисто отгоре)
   const furnitureEls: string[] = [];
@@ -309,15 +457,24 @@ export function build2DPlanSvg(options: Export2DPlanOptions): string {
         const leafAngle =
           baseRad +
           (isRight ? Math.PI : 0) +
-          (isRight ? (isOut ? -Math.PI / 2 : Math.PI / 2) : isOut ? Math.PI / 2 : -Math.PI / 2);
+          (isRight
+            ? isOut
+              ? -Math.PI / 2
+              : Math.PI / 2
+            : isOut
+              ? Math.PI / 2
+              : -Math.PI / 2);
 
-        const leafTipX = Number((hingeX + Math.cos(leafAngle) * radiusPx).toFixed(2));
-        const leafTipY = Number((hingeY + Math.sin(leafAngle) * radiusPx).toFixed(2));
+        const leafTipX = Number(
+          (hingeX + Math.cos(leafAngle) * radiusPx).toFixed(2)
+        );
+        const leafTipY = Number(
+          (hingeY + Math.sin(leafAngle) * radiusPx).toFixed(2)
+        );
         const closedTipX = isRight ? ox1 : ox2;
         const closedTipY = isRight ? oy1 : oy2;
 
-        const sweepFlag =
-          (isRight && !isOut) || (!isRight && isOut) ? 1 : 0;
+        const sweepFlag = (isRight && !isOut) || (!isRight && isOut) ? 1 : 0;
 
         openingEls.push(
           `<line x1="${hingeX}" y1="${hingeY}" x2="${leafTipX}" y2="${leafTipY}" stroke="#0284c7" stroke-width="2.5" />`
@@ -352,16 +509,14 @@ export function build2DPlanSvg(options: Export2DPlanOptions): string {
   layers.push(`<g id="openings">${openingEls.join('\n')}</g>`);
   layers.push(`<g id="dimensions">${dimEls.join('\n')}</g>`);
 
-  // 5. Квадратури на помещенията
+  // 5. Квадратури на помещенията и терасите
   if (showRoomAreas) {
     const areaEls: string[] = [];
     closedPolys.forEach((poly, idx) => {
       const area = computePolygonAreaM2(poly);
       if (area < 0.25) return;
-      const cx =
-        poly.reduce((acc, p) => acc + p[0], 0) / poly.length;
-      const cz =
-        poly.reduce((acc, p) => acc + p[1], 0) / poly.length;
+      const cx = poly.reduce((acc, p) => acc + p[0], 0) / poly.length;
+      const cz = poly.reduce((acc, p) => acc + p[1], 0) / poly.length;
       const sx = toSx(cx);
       const sy = toSy(cz);
 
@@ -373,6 +528,27 @@ export function build2DPlanSvg(options: Export2DPlanOptions): string {
         </g>
       `);
     });
+
+    for (const zone of room.floorZones ?? []) {
+      if (!zone.isTerrace || zone.points.length < 3) continue;
+      const area = computePolygonAreaM2(zone.points);
+      if (area < 0.15) continue;
+      const cx =
+        zone.points.reduce((acc, p) => acc + p[0], 0) / zone.points.length;
+      const cz =
+        zone.points.reduce((acc, p) => acc + p[1], 0) / zone.points.length;
+      const sx = toSx(cx);
+      const sy = toSy(cz);
+
+      areaEls.push(`
+        <g transform="translate(${sx}, ${sy})">
+          <rect x="-62" y="-22" width="124" height="44" rx="6" fill="#f8fafc" fill-opacity="0.94" stroke="#64748b" stroke-width="1.5" />
+          <text x="0" y="-6" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" fill="#334155">${escapeXml(zone.name || 'Тераса')}</text>
+          <text x="0" y="13" text-anchor="middle" font-family="monospace" font-size="15" font-weight="700" fill="#0369a1">${area.toFixed(2)} м²</text>
+        </g>
+      `);
+    }
+
     layers.push(`<g id="room-areas">${areaEls.join('\n')}</g>`);
   }
 
