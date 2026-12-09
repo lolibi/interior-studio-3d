@@ -100,12 +100,16 @@ export interface CatalogTexture {
   finish?: string;
   tags?: string[];
   mapUrl: string;
+  bumpMapUrl?: string | null;
+  bumpScale?: number;
+  reflectionMapUrl?: string | null;
   normalUrl?: string;
   roughnessUrl?: string;
   tileWidthM: number;
   tileHeightM: number;
   roughness?: number;
   metalness?: number;
+  reflectivity?: number;
   isActive?: boolean;
   isPremium?: boolean;
 }

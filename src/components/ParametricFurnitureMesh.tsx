@@ -38,7 +38,22 @@ export interface ParametricFurnitureMeshProps {
   onDraggingChange: (dragging: boolean) => void;
 }
 
-function loadTextureWithFallback(url?: string | null): Promise<THREE.Texture | null> {
+interface ResolvedParametricMaterial {
+  color: string;
+  map: THREE.Texture | null;
+  bumpMap: THREE.Texture | null;
+  bumpScale: number;
+  normalMap: THREE.Texture | null;
+  roughnessMap: THREE.Texture | null;
+  roughness: number;
+  metalness: number;
+  envMapIntensity: number;
+}
+
+function loadTextureWithFallback(
+  url?: string | null,
+  isColor = true
+): Promise<THREE.Texture | null> {
   if (!url) return Promise.resolve(null);
   const attempt = (crossOrigin: string | null): Promise<THREE.Texture | null> =>
     new Promise((resolve) => {
@@ -49,7 +64,9 @@ function loadTextureWithFallback(url?: string | null): Promise<THREE.Texture | n
         (tex) => {
           tex.wrapS = THREE.RepeatWrapping;
           tex.wrapT = THREE.RepeatWrapping;
-          tex.colorSpace = THREE.SRGBColorSpace;
+          if (isColor) {
+            tex.colorSpace = THREE.SRGBColorSpace;
+          }
           tex.anisotropy = 8;
           tex.needsUpdate = true;
           resolve(tex);
@@ -61,50 +78,167 @@ function loadTextureWithFallback(url?: string | null): Promise<THREE.Texture | n
   return attempt('anonymous').then((t) => t ?? attempt(null));
 }
 
+function buildRoughnessFromReflectionTexture(
+  reflectionTex: THREE.Texture | null,
+  reflectivity: number
+): THREE.Texture | null {
+  if (!reflectionTex || !reflectionTex.image) return null;
+  const img = reflectionTex.image as HTMLImageElement | HTMLCanvasElement;
+  const width = (img as HTMLImageElement).naturalWidth || img.width || 0;
+  const height = (img as HTMLImageElement).naturalHeight || img.height || 0;
+  if (!width || !height) return null;
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.drawImage(img, 0, 0, width, height);
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const data = imageData.data;
+    const clampedRefl = Math.max(0, Math.min(1, reflectivity));
+
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
+      const effectiveGloss = lum * clampedRefl;
+      const roughByte = Math.round(Math.max(0.06, Math.min(1, 1 - effectiveGloss * 0.88)) * 255);
+      data[i] = roughByte;
+      data[i + 1] = roughByte;
+      data[i + 2] = roughByte;
+    }
+
+    ctx.putImageData(imageData, 0, 0);
+    const outTex = new THREE.CanvasTexture(canvas);
+    outTex.wrapS = THREE.RepeatWrapping;
+    outTex.wrapT = THREE.RepeatWrapping;
+    outTex.anisotropy = 8;
+    outTex.needsUpdate = true;
+    return outTex;
+  } catch {
+    return null;
+  }
+}
+
 function useSimpleTexturedMaterial(
   color: string,
   textureId: string | null | undefined,
   textures: CatalogTexture[],
   roughness = 0.55,
   metalness = 0.05
-) {
+): ResolvedParametricMaterial {
   const texDef = useMemo(
     () => (textureId ? textures.find((t) => t.id === textureId) ?? null : null),
     [textureId, textures]
   );
 
-  const [map, setMap] = useState<THREE.Texture | null>(null);
+  const [maps, setMaps] = useState<{
+    map: THREE.Texture | null;
+    bumpMap: THREE.Texture | null;
+    normalMap: THREE.Texture | null;
+    roughnessMap: THREE.Texture | null;
+  }>({ map: null, bumpMap: null, normalMap: null, roughnessMap: null });
+
+  const reflectivityVal =
+    typeof texDef?.reflectivity === 'number' ? texDef.reflectivity : 0.5;
 
   useEffect(() => {
     if (!texDef?.mapUrl) {
-      setMap(null);
+      setMaps({ map: null, bumpMap: null, normalMap: null, roughnessMap: null });
       return;
     }
     let cancelled = false;
-    let loaded: THREE.Texture | null = null;
-    loadTextureWithFallback(texDef.mapUrl).then((t) => {
+    let activeMaps: {
+      map: THREE.Texture | null;
+      bumpMap: THREE.Texture | null;
+      normalMap: THREE.Texture | null;
+      roughnessMap: THREE.Texture | null;
+    } = { map: null, bumpMap: null, normalMap: null, roughnessMap: null };
+
+    const repX = Math.max(1, Math.round(1 / Math.max(0.2, texDef.tileWidthM || 0.6)));
+    const repY = Math.max(1, Math.round(1 / Math.max(0.2, texDef.tileHeightM || 0.6)));
+
+    const configureRepeat = (t: THREE.Texture | null) => {
+      if (!t) return null;
+      t.repeat.set(repX, repY);
+      t.needsUpdate = true;
+      return t;
+    };
+
+    Promise.all([
+      loadTextureWithFallback(texDef.mapUrl, true),
+      loadTextureWithFallback(texDef.bumpMapUrl, false),
+      loadTextureWithFallback(texDef.normalUrl, false),
+      loadTextureWithFallback(texDef.roughnessUrl, false),
+      texDef.roughnessUrl
+        ? Promise.resolve(null)
+        : loadTextureWithFallback(texDef.reflectionMapUrl, false),
+    ]).then(([diffuse, bump, normal, explicitRough, rawReflection]) => {
+      let resolvedRough = explicitRough;
+      if (!resolvedRough && rawReflection) {
+        resolvedRough = buildRoughnessFromReflectionTexture(
+          rawReflection,
+          reflectivityVal
+        );
+        rawReflection.dispose();
+      }
+
       if (cancelled) {
-        t?.dispose();
+        diffuse?.dispose();
+        bump?.dispose();
+        normal?.dispose();
+        resolvedRough?.dispose();
         return;
       }
-      if (t) {
-        const rep = Math.max(1, Math.round(1 / Math.max(0.2, texDef.tileWidthM || 0.6)));
-        t.repeat.set(rep, rep);
-      }
-      loaded = t;
-      setMap(t);
+
+      activeMaps = {
+        map: configureRepeat(diffuse),
+        bumpMap: configureRepeat(bump),
+        normalMap: configureRepeat(normal),
+        roughnessMap: configureRepeat(resolvedRough),
+      };
+      setMaps(activeMaps);
     });
+
     return () => {
       cancelled = true;
-      loaded?.dispose();
+      activeMaps.map?.dispose();
+      activeMaps.bumpMap?.dispose();
+      activeMaps.normalMap?.dispose();
+      activeMaps.roughnessMap?.dispose();
     };
-  }, [texDef?.mapUrl, texDef?.tileWidthM]);
+  }, [
+    texDef?.mapUrl,
+    texDef?.bumpMapUrl,
+    texDef?.normalUrl,
+    texDef?.roughnessUrl,
+    texDef?.reflectionMapUrl,
+    texDef?.tileWidthM,
+    texDef?.tileHeightM,
+    reflectivityVal,
+  ]);
+
+  const baseRoughness = texDef?.roughness ?? roughness;
+  const hasReflectionSetup =
+    Boolean(texDef?.reflectionMapUrl) || typeof texDef?.reflectivity === 'number';
+  const effectiveRoughness = maps.roughnessMap
+    ? 1
+    : hasReflectionSetup
+      ? Math.max(0.08, Math.min(1, baseRoughness * (1 - reflectivityVal * 0.45)))
+      : baseRoughness;
+  const envMapIntensity = hasReflectionSetup ? 0.55 + reflectivityVal * 1.35 : 1;
 
   return {
-    color: map ? '#ffffff' : color,
-    map,
-    roughness: texDef?.roughness ?? roughness,
+    color: maps.map ? '#ffffff' : color,
+    map: maps.map,
+    bumpMap: maps.bumpMap,
+    bumpScale: typeof texDef?.bumpScale === 'number' ? texDef.bumpScale : 0.03,
+    normalMap: maps.normalMap,
+    roughnessMap: maps.roughnessMap,
+    roughness: effectiveRoughness,
     metalness: texDef?.metalness ?? metalness,
+    envMapIntensity,
   };
 }
 
@@ -118,10 +252,7 @@ interface DoorLeafProps {
   frontStyle: FrontStyleType;
   handleStyle: HandleStyleType;
   hingeSide?: 'left' | 'right' | 'center';
-  frontColor: string;
-  frontMap: THREE.Texture | null;
-  frontRoughness: number;
-  frontMetalness: number;
+  frontMat: ResolvedParametricMaterial;
   handleColor: string;
   isDrawer?: boolean;
   isMirror?: boolean;
@@ -140,10 +271,7 @@ function DoorOrDrawerLeaf({
   frontStyle,
   handleStyle,
   hingeSide = 'left',
-  frontColor,
-  frontMap,
-  frontRoughness,
-  frontMetalness,
+  frontMat,
   handleColor,
   isDrawer = false,
   isMirror = false,
@@ -158,6 +286,7 @@ function DoorOrDrawerLeaf({
   const w = Math.max(0.06, width - gap);
   const h = Math.max(0.06, height - gap);
   const frameBorder = Math.min(0.055, w * 0.16, h * 0.16);
+  const matKeySuffix = `${frontMat.map?.uuid ?? 'none'}-${frontMat.bumpMap?.uuid ?? 'nb'}-${frontMat.roughnessMap?.uuid ?? 'nr'}`;
 
   useFrame((_, delta) => {
     const target = isOpen ? 1 : 0;
@@ -254,11 +383,16 @@ function DoorOrDrawerLeaf({
         <mesh castShadow receiveShadow>
           <boxGeometry args={[w, h, thickness * 0.85]} />
           <meshStandardMaterial
-            key={`mir-base-${frontMap?.uuid ?? 'none'}`}
-            color={frontColor}
-            map={frontMap}
-            roughness={frontRoughness}
-            metalness={frontMetalness}
+            key={`mir-base-${matKeySuffix}`}
+            color={frontMat.color}
+            map={frontMat.map}
+            bumpMap={frontMat.bumpMap}
+            bumpScale={frontMat.bumpScale}
+            normalMap={frontMat.normalMap}
+            roughnessMap={frontMat.roughnessMap}
+            roughness={frontMat.roughness}
+            metalness={frontMat.metalness}
+            envMapIntensity={frontMat.envMapIntensity}
           />
         </mesh>
         <mesh position={[0, 0, thickness * 0.45 + 0.002]}>
@@ -288,31 +422,46 @@ function DoorOrDrawerLeaf({
               args={[w - frameBorder * 2 + 0.004, h - frameBorder * 2 + 0.004, thickness * 0.65]}
             />
             <meshStandardMaterial
-              key={`shaker-in-${frontMap?.uuid ?? 'none'}`}
-              color={frontColor}
-              map={frontMap}
-              roughness={frontRoughness}
-              metalness={frontMetalness}
+              key={`shaker-in-${matKeySuffix}`}
+              color={frontMat.color}
+              map={frontMat.map}
+              bumpMap={frontMat.bumpMap}
+              bumpScale={frontMat.bumpScale}
+              normalMap={frontMat.normalMap}
+              roughnessMap={frontMat.roughnessMap}
+              roughness={frontMat.roughness}
+              metalness={frontMat.metalness}
+              envMapIntensity={frontMat.envMapIntensity}
             />
           </mesh>
           <mesh position={[-w / 2 + frameBorder / 2, 0, 0]} castShadow receiveShadow>
             <boxGeometry args={[frameBorder, h, thickness]} />
             <meshStandardMaterial
-              key={`shaker-l-${frontMap?.uuid ?? 'none'}`}
-              color={frontColor}
-              map={frontMap}
-              roughness={frontRoughness}
-              metalness={frontMetalness}
+              key={`shaker-l-${matKeySuffix}`}
+              color={frontMat.color}
+              map={frontMat.map}
+              bumpMap={frontMat.bumpMap}
+              bumpScale={frontMat.bumpScale}
+              normalMap={frontMat.normalMap}
+              roughnessMap={frontMat.roughnessMap}
+              roughness={frontMat.roughness}
+              metalness={frontMat.metalness}
+              envMapIntensity={frontMat.envMapIntensity}
             />
           </mesh>
           <mesh position={[w / 2 - frameBorder / 2, 0, 0]} castShadow receiveShadow>
             <boxGeometry args={[frameBorder, h, thickness]} />
             <meshStandardMaterial
-              key={`shaker-r-${frontMap?.uuid ?? 'none'}`}
-              color={frontColor}
-              map={frontMap}
-              roughness={frontRoughness}
-              metalness={frontMetalness}
+              key={`shaker-r-${matKeySuffix}`}
+              color={frontMat.color}
+              map={frontMat.map}
+              bumpMap={frontMat.bumpMap}
+              bumpScale={frontMat.bumpScale}
+              normalMap={frontMat.normalMap}
+              roughnessMap={frontMat.roughnessMap}
+              roughness={frontMat.roughness}
+              metalness={frontMat.metalness}
+              envMapIntensity={frontMat.envMapIntensity}
             />
           </mesh>
           <mesh
@@ -322,11 +471,16 @@ function DoorOrDrawerLeaf({
           >
             <boxGeometry args={[w - frameBorder * 2, frameBorder, thickness]} />
             <meshStandardMaterial
-              key={`shaker-t-${frontMap?.uuid ?? 'none'}`}
-              color={frontColor}
-              map={frontMap}
-              roughness={frontRoughness}
-              metalness={frontMetalness}
+              key={`shaker-t-${matKeySuffix}`}
+              color={frontMat.color}
+              map={frontMat.map}
+              bumpMap={frontMat.bumpMap}
+              bumpScale={frontMat.bumpScale}
+              normalMap={frontMat.normalMap}
+              roughnessMap={frontMat.roughnessMap}
+              roughness={frontMat.roughness}
+              metalness={frontMat.metalness}
+              envMapIntensity={frontMat.envMapIntensity}
             />
           </mesh>
           <mesh
@@ -336,11 +490,16 @@ function DoorOrDrawerLeaf({
           >
             <boxGeometry args={[w - frameBorder * 2, frameBorder, thickness]} />
             <meshStandardMaterial
-              key={`shaker-b-${frontMap?.uuid ?? 'none'}`}
-              color={frontColor}
-              map={frontMap}
-              roughness={frontRoughness}
-              metalness={frontMetalness}
+              key={`shaker-b-${matKeySuffix}`}
+              color={frontMat.color}
+              map={frontMat.map}
+              bumpMap={frontMat.bumpMap}
+              bumpScale={frontMat.bumpScale}
+              normalMap={frontMat.normalMap}
+              roughnessMap={frontMat.roughnessMap}
+              roughness={frontMat.roughness}
+              metalness={frontMat.metalness}
+              envMapIntensity={frontMat.envMapIntensity}
             />
           </mesh>
         </>
@@ -348,11 +507,16 @@ function DoorOrDrawerLeaf({
         <mesh castShadow receiveShadow>
           <boxGeometry args={[w, h, thickness]} />
           <meshStandardMaterial
-            key={`flat-${frontMap?.uuid ?? 'none'}`}
-            color={frontColor}
-            map={frontMap}
-            roughness={frontRoughness}
-            metalness={frontMetalness}
+            key={`flat-${matKeySuffix}`}
+            color={frontMat.color}
+            map={frontMat.map}
+            bumpMap={frontMat.bumpMap}
+            bumpScale={frontMat.bumpScale}
+            normalMap={frontMat.normalMap}
+            roughnessMap={frontMat.roughnessMap}
+            roughness={frontMat.roughness}
+            metalness={frontMat.metalness}
+            envMapIntensity={frontMat.envMapIntensity}
           />
         </mesh>
       )}
@@ -393,6 +557,8 @@ function WardrobeGeometry({
     0.05
   );
 
+  const corpusKeySuffix = `${corpusMat.map?.uuid ?? 'none'}-${corpusMat.bumpMap?.uuid ?? 'nb'}-${corpusMat.roughnessMap?.uuid ?? 'nr'}`;
+
   const doors = Math.max(1, Math.min(6, Math.round(spec.doorCount)));
   const doorW = W / doors;
   const mirrorSet = useMemo(
@@ -422,19 +588,31 @@ function WardrobeGeometry({
         <mesh position={[0, panelT / 2, 0]} castShadow receiveShadow>
           <boxGeometry args={[W, panelT, D]} />
           <meshStandardMaterial
-            key={`wc-bot-${corpusMat.map?.uuid ?? 'none'}`}
+            key={`wc-bot-${corpusKeySuffix}`}
             color={corpusMat.color}
             map={corpusMat.map}
+            bumpMap={corpusMat.bumpMap}
+            bumpScale={corpusMat.bumpScale}
+            normalMap={corpusMat.normalMap}
+            roughnessMap={corpusMat.roughnessMap}
             roughness={corpusMat.roughness}
+            metalness={corpusMat.metalness}
+            envMapIntensity={corpusMat.envMapIntensity}
           />
         </mesh>
         <mesh position={[0, mainBodyH - panelT / 2, 0]} castShadow receiveShadow>
           <boxGeometry args={[W, panelT, D]} />
           <meshStandardMaterial
-            key={`wc-top-${corpusMat.map?.uuid ?? 'none'}`}
+            key={`wc-top-${corpusKeySuffix}`}
             color={corpusMat.color}
             map={corpusMat.map}
+            bumpMap={corpusMat.bumpMap}
+            bumpScale={corpusMat.bumpScale}
+            normalMap={corpusMat.normalMap}
+            roughnessMap={corpusMat.roughnessMap}
             roughness={corpusMat.roughness}
+            metalness={corpusMat.metalness}
+            envMapIntensity={corpusMat.envMapIntensity}
           />
         </mesh>
 
@@ -455,10 +633,16 @@ function WardrobeGeometry({
                 args={[panelT, mainBodyH - panelT * 2, isOuter ? D : D - 0.035]}
               />
               <meshStandardMaterial
-                key={`wc-div-${corpusMat.map?.uuid ?? 'none'}`}
+                key={`wc-div-${corpusKeySuffix}`}
                 color={corpusMat.color}
                 map={corpusMat.map}
+                bumpMap={corpusMat.bumpMap}
+                bumpScale={corpusMat.bumpScale}
+                normalMap={corpusMat.normalMap}
+                roughnessMap={corpusMat.roughnessMap}
                 roughness={corpusMat.roughness}
+                metalness={corpusMat.metalness}
+                envMapIntensity={corpusMat.envMapIntensity}
               />
             </mesh>
           );
@@ -503,7 +687,13 @@ function WardrobeGeometry({
                   <meshStandardMaterial
                     color={corpusMat.color}
                     map={corpusMat.map}
+                    bumpMap={corpusMat.bumpMap}
+                    bumpScale={corpusMat.bumpScale}
+                    normalMap={corpusMat.normalMap}
+                    roughnessMap={corpusMat.roughnessMap}
                     roughness={corpusMat.roughness}
+                    metalness={corpusMat.metalness}
+                    envMapIntensity={corpusMat.envMapIntensity}
                   />
                 </mesh>
               ))}
@@ -548,10 +738,7 @@ function WardrobeGeometry({
                   height={0.188}
                   frontStyle={spec.frontStyle}
                   handleStyle={spec.handleStyle}
-                  frontColor={frontMat.color}
-                  frontMap={frontMat.map}
-                  frontRoughness={frontMat.roughness}
-                  frontMetalness={frontMat.metalness}
+                  frontMat={frontMat}
                   handleColor={spec.handleColor}
                   isDrawer
                   isOpen={isOpen}
@@ -567,10 +754,7 @@ function WardrobeGeometry({
                 frontStyle={spec.frontStyle}
                 handleStyle={isSliding ? 'vertical' : spec.handleStyle}
                 hingeSide={idx % 2 === 0 ? 'left' : 'right'}
-                frontColor={frontMat.color}
-                frontMap={frontMat.map}
-                frontRoughness={frontMat.roughness}
-                frontMetalness={frontMat.metalness}
+                frontMat={frontMat}
                 handleColor={spec.handleColor}
                 isMirror={hasMirror}
                 isOpen={isOpen}
@@ -587,10 +771,16 @@ function WardrobeGeometry({
           <mesh position={[0, bridgeH / 2, 0]} castShadow receiveShadow>
             <boxGeometry args={[W, bridgeH, D]} />
             <meshStandardMaterial
-              key={`wc-br-${corpusMat.map?.uuid ?? 'none'}`}
+              key={`wc-br-${corpusKeySuffix}`}
               color={corpusMat.color}
               map={corpusMat.map}
+              bumpMap={corpusMat.bumpMap}
+              bumpScale={corpusMat.bumpScale}
+              normalMap={corpusMat.normalMap}
+              roughnessMap={corpusMat.roughnessMap}
               roughness={corpusMat.roughness}
+              metalness={corpusMat.metalness}
+              envMapIntensity={corpusMat.envMapIntensity}
             />
           </mesh>
           {Array.from({ length: doors }).map((_, idx) => (
@@ -604,10 +794,7 @@ function WardrobeGeometry({
               frontStyle={spec.frontStyle}
               handleStyle={spec.handleStyle}
               hingeSide={idx % 2 === 0 ? 'left' : 'right'}
-              frontColor={frontMat.color}
-              frontMap={frontMat.map}
-              frontRoughness={frontMat.roughness}
-              frontMetalness={frontMat.metalness}
+              frontMat={frontMat}
               handleColor={spec.handleColor}
               isMirror={mirrorSet.has(idx)}
               isOpen={isOpen}
@@ -653,10 +840,10 @@ function KitchenRunSegment({
   modCount: number;
   moduleOffsetIdx: number;
   spec: KitchenSpec;
-  corpusMat: ReturnType<typeof useSimpleTexturedMaterial>;
-  frontMat: ReturnType<typeof useSimpleTexturedMaterial>;
-  topMat: ReturnType<typeof useSimpleTexturedMaterial>;
-  backMat: ReturnType<typeof useSimpleTexturedMaterial>;
+  corpusMat: ResolvedParametricMaterial;
+  frontMat: ResolvedParametricMaterial;
+  topMat: ResolvedParametricMaterial;
+  backMat: ResolvedParametricMaterial;
   isCornerWing?: boolean;
   cornerSide?: 'l-left' | 'l-right';
 }) {
@@ -667,6 +854,10 @@ function KitchenRunSegment({
   const hoodType = spec.hoodType ?? 'chimney';
   const ledPercent = spec.hasUnderCabinetLed === false ? 0 : (spec.ledIntensity ?? 100);
   const ledFactor = Math.max(0, Math.min(2, ledPercent / 100));
+
+  const corpusKeySuffix = `${corpusMat.map?.uuid ?? 'none'}-${corpusMat.bumpMap?.uuid ?? 'nb'}-${corpusMat.roughnessMap?.uuid ?? 'nr'}`;
+  const topKeySuffix = `${topMat.map?.uuid ?? 'none'}-${topMat.bumpMap?.uuid ?? 'nb'}-${topMat.roughnessMap?.uuid ?? 'nr'}`;
+  const backKeySuffix = `${backMat.map?.uuid ?? 'none'}-${backMat.bumpMap?.uuid ?? 'nb'}-${backMat.roughnessMap?.uuid ?? 'nr'}`;
 
   const getModType = (idx: number): KitchenModuleType => {
     if (isCornerWing) {
@@ -697,7 +888,6 @@ function KitchenRunSegment({
   const totalTopD = baseD + overhang;
   const topCenterZ = overhang / 2;
 
-  // Брой точкови светлини по дължината на горния ред за реално осветяване на плота
   const ledLightCount = Math.max(1, Math.min(4, Math.round(wallTotalW / 0.75)));
 
   return (
@@ -721,28 +911,46 @@ function KitchenRunSegment({
                   <mesh position={[0, 0.009, 0]} castShadow receiveShadow>
                     <boxGeometry args={[modW, 0.018, baseD]} />
                     <meshStandardMaterial
-                      key={`kc-sb-${corpusMat.map?.uuid ?? 'none'}`}
+                      key={`kc-sb-${corpusKeySuffix}`}
                       color={corpusMat.color}
                       map={corpusMat.map}
+                      bumpMap={corpusMat.bumpMap}
+                      bumpScale={corpusMat.bumpScale}
+                      normalMap={corpusMat.normalMap}
+                      roughnessMap={corpusMat.roughnessMap}
                       roughness={corpusMat.roughness}
+                      metalness={corpusMat.metalness}
+                      envMapIntensity={corpusMat.envMapIntensity}
                     />
                   </mesh>
                   <mesh position={[-modW / 2 + 0.009, baseBoxH / 2, 0]} castShadow receiveShadow>
                     <boxGeometry args={[0.018, baseBoxH, baseD]} />
                     <meshStandardMaterial
-                      key={`kc-sl-${corpusMat.map?.uuid ?? 'none'}`}
+                      key={`kc-sl-${corpusKeySuffix}`}
                       color={corpusMat.color}
                       map={corpusMat.map}
+                      bumpMap={corpusMat.bumpMap}
+                      bumpScale={corpusMat.bumpScale}
+                      normalMap={corpusMat.normalMap}
+                      roughnessMap={corpusMat.roughnessMap}
                       roughness={corpusMat.roughness}
+                      metalness={corpusMat.metalness}
+                      envMapIntensity={corpusMat.envMapIntensity}
                     />
                   </mesh>
                   <mesh position={[modW / 2 - 0.009, baseBoxH / 2, 0]} castShadow receiveShadow>
                     <boxGeometry args={[0.018, baseBoxH, baseD]} />
                     <meshStandardMaterial
-                      key={`kc-sr-${corpusMat.map?.uuid ?? 'none'}`}
+                      key={`kc-sr-${corpusKeySuffix}`}
                       color={corpusMat.color}
                       map={corpusMat.map}
+                      bumpMap={corpusMat.bumpMap}
+                      bumpScale={corpusMat.bumpScale}
+                      normalMap={corpusMat.normalMap}
+                      roughnessMap={corpusMat.roughnessMap}
                       roughness={corpusMat.roughness}
+                      metalness={corpusMat.metalness}
+                      envMapIntensity={corpusMat.envMapIntensity}
                     />
                   </mesh>
                 </group>
@@ -758,10 +966,16 @@ function KitchenRunSegment({
               >
                 <boxGeometry args={[modW, baseBoxH, baseD]} />
                 <meshStandardMaterial
-                  key={`kc-base-${corpusMat.map?.uuid ?? 'none'}`}
+                  key={`kc-base-${corpusKeySuffix}`}
                   color={corpusMat.color}
                   map={corpusMat.map}
+                  bumpMap={corpusMat.bumpMap}
+                  bumpScale={corpusMat.bumpScale}
+                  normalMap={corpusMat.normalMap}
+                  roughnessMap={corpusMat.roughnessMap}
                   roughness={corpusMat.roughness}
+                  metalness={corpusMat.metalness}
+                  envMapIntensity={corpusMat.envMapIntensity}
                 />
               </mesh>
             );
@@ -806,11 +1020,16 @@ function KitchenRunSegment({
                     >
                       <boxGeometry args={[modW + 0.002, topT, backD]} />
                       <meshStandardMaterial
-                        key={`ktop-sb-${topMat.map?.uuid ?? 'none'}`}
+                        key={`ktop-sb-${topKeySuffix}`}
                         color={topMat.color}
                         map={topMat.map}
+                        bumpMap={topMat.bumpMap}
+                        bumpScale={topMat.bumpScale}
+                        normalMap={topMat.normalMap}
+                        roughnessMap={topMat.roughnessMap}
                         roughness={topMat.roughness}
                         metalness={topMat.metalness}
+                        envMapIntensity={topMat.envMapIntensity}
                       />
                     </mesh>
                     <mesh
@@ -820,11 +1039,16 @@ function KitchenRunSegment({
                     >
                       <boxGeometry args={[modW + 0.002, topT, frontD]} />
                       <meshStandardMaterial
-                        key={`ktop-sf-${topMat.map?.uuid ?? 'none'}`}
+                        key={`ktop-sf-${topKeySuffix}`}
                         color={topMat.color}
                         map={topMat.map}
+                        bumpMap={topMat.bumpMap}
+                        bumpScale={topMat.bumpScale}
+                        normalMap={topMat.normalMap}
+                        roughnessMap={topMat.roughnessMap}
                         roughness={topMat.roughness}
                         metalness={topMat.metalness}
+                        envMapIntensity={topMat.envMapIntensity}
                       />
                     </mesh>
                     <mesh
@@ -834,11 +1058,16 @@ function KitchenRunSegment({
                     >
                       <boxGeometry args={[sideW + 0.001, topT, holeD]} />
                       <meshStandardMaterial
-                        key={`ktop-sl-${topMat.map?.uuid ?? 'none'}`}
+                        key={`ktop-sl-${topKeySuffix}`}
                         color={topMat.color}
                         map={topMat.map}
+                        bumpMap={topMat.bumpMap}
+                        bumpScale={topMat.bumpScale}
+                        normalMap={topMat.normalMap}
+                        roughnessMap={topMat.roughnessMap}
                         roughness={topMat.roughness}
                         metalness={topMat.metalness}
+                        envMapIntensity={topMat.envMapIntensity}
                       />
                     </mesh>
                     <mesh
@@ -848,11 +1077,16 @@ function KitchenRunSegment({
                     >
                       <boxGeometry args={[sideW + 0.001, topT, holeD]} />
                       <meshStandardMaterial
-                        key={`ktop-sr-${topMat.map?.uuid ?? 'none'}`}
+                        key={`ktop-sr-${topKeySuffix}`}
                         color={topMat.color}
                         map={topMat.map}
+                        bumpMap={topMat.bumpMap}
+                        bumpScale={topMat.bumpScale}
+                        normalMap={topMat.normalMap}
+                        roughnessMap={topMat.roughnessMap}
                         roughness={topMat.roughness}
                         metalness={topMat.metalness}
+                        envMapIntensity={topMat.envMapIntensity}
                       />
                     </mesh>
                   </group>
@@ -865,11 +1099,16 @@ function KitchenRunSegment({
                 >
                   <boxGeometry args={[modW + 0.002, topT, totalTopD]} />
                   <meshStandardMaterial
-                    key={`ktop-${idx}-${topMat.map?.uuid ?? 'none'}`}
+                    key={`ktop-${idx}-${topKeySuffix}`}
                     color={topMat.color}
                     map={topMat.map}
+                    bumpMap={topMat.bumpMap}
+                    bumpScale={topMat.bumpScale}
+                    normalMap={topMat.normalMap}
+                    roughnessMap={topMat.roughnessMap}
                     roughness={topMat.roughness}
                     metalness={topMat.metalness}
+                    envMapIntensity={topMat.envMapIntensity}
                   />
                 </mesh>
               );
@@ -888,10 +1127,7 @@ function KitchenRunSegment({
                     height={h2}
                     frontStyle={spec.frontStyle}
                     handleStyle="horizontal"
-                    frontColor={frontMat.color}
-                    frontMap={frontMat.map}
-                    frontRoughness={frontMat.roughness}
-                    frontMetalness={frontMat.metalness}
+                    frontMat={frontMat}
                     handleColor={spec.handleColor}
                     isDrawer
                     isOpen={isOpen}
@@ -904,10 +1140,7 @@ function KitchenRunSegment({
                     height={h2}
                     frontStyle={spec.frontStyle}
                     handleStyle="horizontal"
-                    frontColor={frontMat.color}
-                    frontMap={frontMat.map}
-                    frontRoughness={frontMat.roughness}
-                    frontMetalness={frontMat.metalness}
+                    frontMat={frontMat}
                     handleColor={spec.handleColor}
                     isDrawer
                     isOpen={isOpen}
@@ -920,10 +1153,7 @@ function KitchenRunSegment({
                     height={h1}
                     frontStyle={spec.frontStyle}
                     handleStyle="horizontal"
-                    frontColor={frontMat.color}
-                    frontMap={frontMat.map}
-                    frontRoughness={frontMat.roughness}
-                    frontMetalness={frontMat.metalness}
+                    frontMat={frontMat}
                     handleColor={spec.handleColor}
                     isDrawer
                     isOpen={isOpen}
@@ -948,10 +1178,7 @@ function KitchenRunSegment({
                     height={drawerH}
                     frontStyle={spec.frontStyle}
                     handleStyle="horizontal"
-                    frontColor={frontMat.color}
-                    frontMap={frontMat.map}
-                    frontRoughness={frontMat.roughness}
-                    frontMetalness={frontMat.metalness}
+                    frontMat={frontMat}
                     handleColor={spec.handleColor}
                     isDrawer
                     isOpen={isOpen}
@@ -1023,10 +1250,7 @@ function KitchenRunSegment({
                     frontStyle={spec.frontStyle}
                     handleStyle={spec.handleStyle}
                     hingeSide={idx % 2 === 0 ? 'left' : 'right'}
-                    frontColor={frontMat.color}
-                    frontMap={frontMat.map}
-                    frontRoughness={frontMat.roughness}
-                    frontMetalness={frontMat.metalness}
+                    frontMat={frontMat}
                     handleColor={spec.handleColor}
                     isOpen={isOpen}
                   />
@@ -1054,10 +1278,7 @@ function KitchenRunSegment({
                     frontStyle={spec.frontStyle}
                     handleStyle={spec.handleStyle}
                     hingeSide="left"
-                    frontColor={frontMat.color}
-                    frontMap={frontMat.map}
-                    frontRoughness={frontMat.roughness}
-                    frontMetalness={frontMat.metalness}
+                    frontMat={frontMat}
                     handleColor={spec.handleColor}
                     isOpen={isOpen}
                   />
@@ -1070,10 +1291,7 @@ function KitchenRunSegment({
                     frontStyle={spec.frontStyle}
                     handleStyle={spec.handleStyle}
                     hingeSide="right"
-                    frontColor={frontMat.color}
-                    frontMap={frontMat.map}
-                    frontRoughness={frontMat.roughness}
-                    frontMetalness={frontMat.metalness}
+                    frontMat={frontMat}
                     handleColor={spec.handleColor}
                     isOpen={isOpen}
                   />
@@ -1093,10 +1311,7 @@ function KitchenRunSegment({
                   frontStyle={spec.frontStyle}
                   handleStyle={spec.handleStyle}
                   hingeSide={idx % 2 === 0 ? 'left' : 'right'}
-                  frontColor={frontMat.color}
-                  frontMap={frontMat.map}
-                  frontRoughness={frontMat.roughness}
-                  frontMetalness={frontMat.metalness}
+                  frontMat={frontMat}
                   handleColor={spec.handleColor}
                   isOpen={isOpen}
                 />
@@ -1117,18 +1332,22 @@ function KitchenRunSegment({
         >
           <boxGeometry args={[isCornerWing ? W + baseD : W, backsplashH, 0.014]} />
           <meshStandardMaterial
-            key={`kback-${backMat.map?.uuid ?? 'none'}`}
+            key={`kback-${backKeySuffix}`}
             color={backMat.color}
             map={backMat.map}
+            bumpMap={backMat.bumpMap}
+            bumpScale={backMat.bumpScale}
+            normalMap={backMat.normalMap}
+            roughnessMap={backMat.roughnessMap}
             roughness={backMat.roughness}
             metalness={backMat.metalness}
+            envMapIntensity={backMat.envMapIntensity}
           />
         </mesh>
       )}
 
       {showWall && (
         <group position={[wallShiftX, wallStartY, wallZOffset]}>
-          {/* Регулируема топла LED лента + реално осветяване върху термоплота */}
           {ledFactor > 0.01 && (
             <group>
               <mesh position={[0, -0.003, 0.015]}>
@@ -1164,7 +1383,6 @@ function KitchenRunSegment({
               : 'doors';
             const isAboveOven = belowModType === 'oven';
 
-            // 1) Декоративен комин-абсорбатор (светъл сив инокс)
             if (isAboveOven && hoodType === 'chimney') {
               const hoodW = Math.min(0.6, wallModW - 0.02);
               const hoodD = Math.min(0.46, baseD - 0.08);
@@ -1206,15 +1424,13 @@ function KitchenRunSegment({
               );
             }
 
-            // 2) Вграден телескопичен аспиратор — долният му ръб е на нивото на шкафовете (Y = 0)
             if (isAboveOven && hoodType === 'integrated') {
-              const hoodBarH = 0.034; // 3.4 см челна иноксова лайстна
+              const hoodBarH = 0.034;
               const cabH = Math.max(0.3, wallCabH - hoodBarH);
               const yOffset = hoodBarH;
 
               return (
                 <group key={`k-hood-int-${idx}`}>
-                  {/* Шкаф над вградения аспиратор */}
                   <mesh
                     position={[cx, yOffset + cabH / 2, 0]}
                     castShadow
@@ -1222,14 +1438,19 @@ function KitchenRunSegment({
                   >
                     <boxGeometry args={[wallModW, cabH, wallCabD]} />
                     <meshStandardMaterial
-                      key={`kc-wh-${corpusMat.map?.uuid ?? 'none'}`}
+                      key={`kc-wh-${corpusKeySuffix}`}
                       color={corpusMat.color}
                       map={corpusMat.map}
+                      bumpMap={corpusMat.bumpMap}
+                      bumpScale={corpusMat.bumpScale}
+                      normalMap={corpusMat.normalMap}
+                      roughnessMap={corpusMat.roughnessMap}
                       roughness={corpusMat.roughness}
+                      metalness={corpusMat.metalness}
+                      envMapIntensity={corpusMat.envMapIntensity}
                     />
                   </mesh>
 
-                  {/* Светъл сив инокс челен панел на аспиратора, подравнен точно на нивото на шкафовете */}
                   <mesh
                     position={[cx, hoodBarH / 2, 0.032]}
                     castShadow
@@ -1243,7 +1464,6 @@ function KitchenRunSegment({
                     />
                   </mesh>
 
-                  {/* Алуминиев филтър отдолу */}
                   <mesh position={[cx, 0.002, 0.025]}>
                     <boxGeometry args={[wallModW - 0.07, 0.004, wallCabD + 0.02]} />
                     <meshStandardMaterial
@@ -1262,10 +1482,7 @@ function KitchenRunSegment({
                     frontStyle={spec.frontStyle}
                     handleStyle={spec.handleStyle}
                     hingeSide={idx % 2 === 0 ? 'left' : 'right'}
-                    frontColor={frontMat.color}
-                    frontMap={frontMat.map}
-                    frontRoughness={frontMat.roughness}
-                    frontMetalness={frontMat.metalness}
+                    frontMat={frontMat}
                     handleColor={spec.handleColor}
                     isOpen={isOpen}
                   />
@@ -1273,7 +1490,6 @@ function KitchenRunSegment({
               );
             }
 
-            // 3) Стандартен горен шкаф
             return (
               <group key={`k-wall-mod-${idx}`}>
                 <mesh
@@ -1283,10 +1499,16 @@ function KitchenRunSegment({
                 >
                   <boxGeometry args={[wallModW, wallCabH, wallCabD]} />
                   <meshStandardMaterial
-                    key={`kc-wall-${idx}-${corpusMat.map?.uuid ?? 'none'}`}
+                    key={`kc-wall-${idx}-${corpusKeySuffix}`}
                     color={corpusMat.color}
                     map={corpusMat.map}
+                    bumpMap={corpusMat.bumpMap}
+                    bumpScale={corpusMat.bumpScale}
+                    normalMap={corpusMat.normalMap}
+                    roughnessMap={corpusMat.roughnessMap}
                     roughness={corpusMat.roughness}
+                    metalness={corpusMat.metalness}
+                    envMapIntensity={corpusMat.envMapIntensity}
                   />
                 </mesh>
 
@@ -1301,10 +1523,7 @@ function KitchenRunSegment({
                       frontStyle={spec.frontStyle}
                       handleStyle={spec.handleStyle}
                       hingeSide="left"
-                      frontColor={frontMat.color}
-                      frontMap={frontMat.map}
-                      frontRoughness={frontMat.roughness}
-                      frontMetalness={frontMat.metalness}
+                      frontMat={frontMat}
                       handleColor={spec.handleColor}
                       isOpen={isOpen}
                     />
@@ -1317,10 +1536,7 @@ function KitchenRunSegment({
                       frontStyle={spec.frontStyle}
                       handleStyle={spec.handleStyle}
                       hingeSide="right"
-                      frontColor={frontMat.color}
-                      frontMap={frontMat.map}
-                      frontRoughness={frontMat.roughness}
-                      frontMetalness={frontMat.metalness}
+                      frontMat={frontMat}
                       handleColor={spec.handleColor}
                       isOpen={isOpen}
                     />
@@ -1335,10 +1551,7 @@ function KitchenRunSegment({
                     frontStyle={spec.frontStyle}
                     handleStyle={spec.handleStyle}
                     hingeSide={idx % 2 === 0 ? 'left' : 'right'}
-                    frontColor={frontMat.color}
-                    frontMap={frontMat.map}
-                    frontRoughness={frontMat.roughness}
-                    frontMetalness={frontMat.metalness}
+                    frontMat={frontMat}
                     handleColor={spec.handleColor}
                     isOpen={isOpen}
                   />
@@ -1405,6 +1618,8 @@ function KitchenGeometry({
     0.05
   );
 
+  const corpusKeySuffix = `${corpusMat.map?.uuid ?? 'none'}-${corpusMat.bumpMap?.uuid ?? 'nb'}-${corpusMat.roughnessMap?.uuid ?? 'nr'}`;
+
   if (spec.layoutMode === 'tall-column') {
     const colBodyH = Math.max(1.2, tallH - plinthH);
     const hasAppliances = spec.tallColumnAppliances ?? true;
@@ -1420,10 +1635,16 @@ function KitchenGeometry({
         <mesh position={[0, plinthH + colBodyH / 2, 0]} castShadow receiveShadow>
           <boxGeometry args={[W, colBodyH, baseD]} />
           <meshStandardMaterial
-            key={`kc-col-${corpusMat.map?.uuid ?? 'none'}`}
+            key={`kc-col-${corpusKeySuffix}`}
             color={corpusMat.color}
             map={corpusMat.map}
+            bumpMap={corpusMat.bumpMap}
+            bumpScale={corpusMat.bumpScale}
+            normalMap={corpusMat.normalMap}
+            roughnessMap={corpusMat.roughnessMap}
             roughness={corpusMat.roughness}
+            metalness={corpusMat.metalness}
+            envMapIntensity={corpusMat.envMapIntensity}
           />
         </mesh>
         {Array.from({ length: modCount }).map((_, idx) => {
@@ -1447,10 +1668,7 @@ function KitchenGeometry({
                   frontStyle={spec.frontStyle}
                   handleStyle={spec.handleStyle}
                   hingeSide="left"
-                  frontColor={frontMat.color}
-                  frontMap={frontMat.map}
-                  frontRoughness={frontMat.roughness}
-                  frontMetalness={frontMat.metalness}
+                  frontMat={frontMat}
                   handleColor={spec.handleColor}
                   isOpen={isOpen}
                 />
@@ -1489,10 +1707,7 @@ function KitchenGeometry({
                   frontStyle={spec.frontStyle}
                   handleStyle={spec.handleStyle}
                   hingeSide="left"
-                  frontColor={frontMat.color}
-                  frontMap={frontMat.map}
-                  frontRoughness={frontMat.roughness}
-                  frontMetalness={frontMat.metalness}
+                  frontMat={frontMat}
                   handleColor={spec.handleColor}
                   isOpen={isOpen}
                 />
@@ -1513,10 +1728,7 @@ function KitchenGeometry({
                 frontStyle={spec.frontStyle}
                 handleStyle={spec.handleStyle}
                 hingeSide={idx % 2 === 0 ? 'left' : 'right'}
-                frontColor={frontMat.color}
-                frontMap={frontMat.map}
-                frontRoughness={frontMat.roughness}
-                frontMetalness={frontMat.metalness}
+                frontMat={frontMat}
                 handleColor={spec.handleColor}
                 isOpen={isOpen}
               />
@@ -1529,10 +1741,7 @@ function KitchenGeometry({
                 frontStyle={spec.frontStyle}
                 handleStyle={spec.handleStyle}
                 hingeSide={idx % 2 === 0 ? 'left' : 'right'}
-                frontColor={frontMat.color}
-                frontMap={frontMat.map}
-                frontRoughness={frontMat.roughness}
-                frontMetalness={frontMat.metalness}
+                frontMat={frontMat}
                 handleColor={spec.handleColor}
                 isOpen={isOpen}
               />

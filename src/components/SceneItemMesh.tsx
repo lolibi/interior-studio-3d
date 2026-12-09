@@ -33,8 +33,13 @@ export interface DiscoveredMaterialSlot {
 interface OriginalMaterialBackup {
   colorHex: string;
   map: THREE.Texture | null;
+  bumpMap: THREE.Texture | null;
+  bumpScale: number;
+  normalMap: THREE.Texture | null;
+  roughnessMap: THREE.Texture | null;
   roughness: number;
   metalness: number;
+  envMapIntensity: number;
 }
 
 interface BakedMeshVertexBackup {
@@ -70,29 +75,105 @@ interface SceneItemMeshProps {
 }
 
 const itemTextureCache = new Map<string, THREE.Texture>();
+const itemReflectionRoughnessCache = new Map<string, THREE.Texture>();
 
-function getOrLoadItemTexture(url: string): Promise<THREE.Texture | null> {
-  const cached = itemTextureCache.get(url);
+function getOrLoadItemTexture(
+  url: string | null | undefined,
+  isColor = true
+): Promise<THREE.Texture | null> {
+  if (!url) return Promise.resolve(null);
+
+  const cacheKey = `${isColor ? 'srgb' : 'linear'}:${url}`;
+  const cached = itemTextureCache.get(cacheKey);
   if (cached) return Promise.resolve(cached);
 
-  return new Promise((resolve) => {
-    const loader = new THREE.TextureLoader();
-    loader.setCrossOrigin('anonymous');
-    loader.load(
-      url,
-      (tex) => {
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.wrapS = THREE.RepeatWrapping;
-        tex.wrapT = THREE.RepeatWrapping;
-        tex.anisotropy = 8;
-        tex.needsUpdate = true;
-        itemTextureCache.set(url, tex);
-        resolve(tex);
-      },
-      undefined,
-      () => resolve(null)
-    );
-  });
+  const attempt = (crossOrigin: string | null): Promise<THREE.Texture | null> =>
+    new Promise((resolve) => {
+      const loader = new THREE.TextureLoader();
+      if (crossOrigin !== null) {
+        loader.setCrossOrigin(crossOrigin);
+      }
+      loader.load(
+        url,
+        (tex) => {
+          if (isColor) {
+            tex.colorSpace = THREE.SRGBColorSpace;
+          }
+          tex.wrapS = THREE.RepeatWrapping;
+          tex.wrapT = THREE.RepeatWrapping;
+          tex.anisotropy = 8;
+          tex.needsUpdate = true;
+          itemTextureCache.set(cacheKey, tex);
+          resolve(tex);
+        },
+        undefined,
+        () => resolve(null)
+      );
+    });
+
+  return attempt('anonymous').then((tex) => tex ?? attempt(null));
+}
+
+function buildRoughnessFromReflectionTexture(
+  cacheKey: string,
+  reflectionTex: THREE.Texture | null,
+  reflectivity: number
+): THREE.Texture | null {
+  const cached = itemReflectionRoughnessCache.get(cacheKey);
+  if (cached) return cached;
+
+  if (!reflectionTex || !reflectionTex.image) return null;
+  const img = reflectionTex.image as HTMLImageElement | HTMLCanvasElement;
+  const width = (img as HTMLImageElement).naturalWidth || img.width || 0;
+  const height = (img as HTMLImageElement).naturalHeight || img.height || 0;
+  if (!width || !height) return null;
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.drawImage(img, 0, 0, width, height);
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const data = imageData.data;
+    const clampedRefl = Math.max(0, Math.min(1, reflectivity));
+
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
+      const effectiveGloss = lum * clampedRefl;
+      const roughByte = Math.round(Math.max(0.06, Math.min(1, 1 - effectiveGloss * 0.88)) * 255);
+      data[i] = roughByte;
+      data[i + 1] = roughByte;
+      data[i + 2] = roughByte;
+    }
+
+    ctx.putImageData(imageData, 0, 0);
+    const outTex = new THREE.CanvasTexture(canvas);
+    outTex.wrapS = THREE.RepeatWrapping;
+    outTex.wrapT = THREE.RepeatWrapping;
+    outTex.anisotropy = 8;
+    outTex.needsUpdate = true;
+    itemReflectionRoughnessCache.set(cacheKey, outTex);
+    return outTex;
+  } catch {
+    return null;
+  }
+}
+
+function cloneTextureWithRepeat(
+  baseTex: THREE.Texture | null,
+  repX: number,
+  repY: number
+): THREE.Texture | null {
+  if (!baseTex) return null;
+  const texClone = baseTex.clone();
+  texClone.wrapS = THREE.RepeatWrapping;
+  texClone.wrapT = THREE.RepeatWrapping;
+  texClone.repeat.set(repX, repY);
+  texClone.needsUpdate = true;
+  return texClone;
 }
 
 function map9SliceAxis(
@@ -337,10 +418,19 @@ export function SceneItemMesh({
               backupMap.set(key, {
                 colorHex,
                 map: cloned.map ?? null,
+                bumpMap: cloned.bumpMap ?? null,
+                bumpScale:
+                  typeof cloned.bumpScale === 'number' ? cloned.bumpScale : 1,
+                normalMap: cloned.normalMap ?? null,
+                roughnessMap: cloned.roughnessMap ?? null,
                 roughness:
                   typeof cloned.roughness === 'number' ? cloned.roughness : 0.6,
                 metalness:
                   typeof cloned.metalness === 'number' ? cloned.metalness : 0.05,
+                envMapIntensity:
+                  typeof cloned.envMapIntensity === 'number'
+                    ? cloned.envMapIntensity
+                    : 1,
               });
               discoveredSlots.push({
                 key,
@@ -431,7 +521,7 @@ export function SceneItemMesh({
     );
   }, [item.instanceId, slotLabelsSignature]);
 
-  // Прилагане на сменените цветове / PBR текстури по частите на модела
+  // Прилагане на сменените цветове / PBR текстури (Diffuse, Bump, Normal, Roughness, Reflection) по частите на модела
   useEffect(() => {
     if (!loadedScene) return;
     let cancelled = false;
@@ -450,32 +540,89 @@ export function SceneItemMesh({
         : null;
 
       if (texMeta) {
-        getOrLoadItemTexture(texMeta.mapUrl).then((baseTex) => {
-          if (cancelled || !baseTex) return;
-          const texClone = baseTex.clone();
-          texClone.wrapS = THREE.RepeatWrapping;
-          texClone.wrapT = THREE.RepeatWrapping;
-          const repX = Math.max(0.25, 1 / Math.max(0.05, texMeta.tileWidthM));
-          const repY = Math.max(0.25, 1 / Math.max(0.05, texMeta.tileHeightM));
-          texClone.repeat.set(repX, repY);
-          texClone.needsUpdate = true;
+        const reflectivityVal =
+          typeof texMeta.reflectivity === 'number' ? texMeta.reflectivity : 0.5;
+        const hasReflectionSetup =
+          Boolean(texMeta.reflectionMapUrl) ||
+          typeof texMeta.reflectivity === 'number';
 
-          for (const mat of mats) {
-            mat.map = texClone;
-            mat.color.set(ov?.color || '#ffffff');
-            mat.roughness =
+        Promise.all([
+          getOrLoadItemTexture(texMeta.mapUrl, true),
+          getOrLoadItemTexture(texMeta.bumpMapUrl, false),
+          getOrLoadItemTexture(texMeta.normalUrl, false),
+          getOrLoadItemTexture(texMeta.roughnessUrl, false),
+          texMeta.roughnessUrl
+            ? Promise.resolve(null)
+            : getOrLoadItemTexture(texMeta.reflectionMapUrl, false),
+        ]).then(
+          ([
+            baseDiffuse,
+            baseBump,
+            baseNormal,
+            explicitRoughness,
+            rawReflection,
+          ]) => {
+            if (cancelled || !baseDiffuse) return;
+
+            let baseRoughness = explicitRoughness;
+            if (!baseRoughness && rawReflection && texMeta.reflectionMapUrl) {
+              const reflCacheKey = `${texMeta.reflectionMapUrl}:${reflectivityVal.toFixed(3)}`;
+              baseRoughness = buildRoughnessFromReflectionTexture(
+                reflCacheKey,
+                rawReflection,
+                reflectivityVal
+              );
+            }
+
+            const repX = Math.max(0.25, 1 / Math.max(0.05, texMeta.tileWidthM));
+            const repY = Math.max(0.25, 1 / Math.max(0.05, texMeta.tileHeightM));
+
+            const texClone = cloneTextureWithRepeat(baseDiffuse, repX, repY);
+            const bumpClone = cloneTextureWithRepeat(baseBump, repX, repY);
+            const normalClone = cloneTextureWithRepeat(baseNormal, repX, repY);
+            const roughClone = cloneTextureWithRepeat(baseRoughness, repX, repY);
+
+            const baseRoughnessVal =
               ov?.roughness ?? texMeta.roughness ?? backup.roughness;
-            mat.metalness =
-              ov?.metalness ?? texMeta.metalness ?? backup.metalness;
-            mat.needsUpdate = true;
+            const effectiveRoughness = roughClone
+              ? 1
+              : hasReflectionSetup
+                ? Math.max(
+                    0.08,
+                    Math.min(1, baseRoughnessVal * (1 - reflectivityVal * 0.45))
+                  )
+                : baseRoughnessVal;
+            const envMapIntensity = hasReflectionSetup
+              ? 0.55 + reflectivityVal * 1.35
+              : backup.envMapIntensity;
+
+            for (const mat of mats) {
+              mat.map = texClone;
+              mat.bumpMap = bumpClone;
+              mat.bumpScale =
+                typeof texMeta.bumpScale === 'number' ? texMeta.bumpScale : 0.03;
+              mat.normalMap = normalClone;
+              mat.roughnessMap = roughClone;
+              mat.color.set(ov?.color || '#ffffff');
+              mat.roughness = effectiveRoughness;
+              mat.metalness =
+                ov?.metalness ?? texMeta.metalness ?? backup.metalness;
+              mat.envMapIntensity = envMapIntensity;
+              mat.needsUpdate = true;
+            }
           }
-        });
+        );
       } else {
         for (const mat of mats) {
           mat.map = ov?.color ? null : backup.map;
+          mat.bumpMap = ov?.color ? null : backup.bumpMap;
+          mat.bumpScale = backup.bumpScale;
+          mat.normalMap = ov?.color ? null : backup.normalMap;
+          mat.roughnessMap = ov?.color ? null : backup.roughnessMap;
           mat.color.set(ov?.color || backup.colorHex);
-          mat.roughness = backup.roughness;
-          mat.metalness = backup.metalness;
+          mat.roughness = ov?.roughness ?? backup.roughness;
+          mat.metalness = ov?.metalness ?? backup.metalness;
+          mat.envMapIntensity = backup.envMapIntensity;
           mat.needsUpdate = true;
         }
       }

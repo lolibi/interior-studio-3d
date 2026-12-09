@@ -452,7 +452,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [tPage, setTPage] = useState(1);
   const [tPageSize, setTPageSize] = useState(24);
 
-  // Форма за текстура
+  // Форма за текстура (вкл. PBR карти за релеф и отражения)
   const [editingTextureId, setEditingTextureId] = useState<string | null>(null);
   const [tName, setTName] = useState('');
   const [tSku, setTSku] = useState('');
@@ -461,10 +461,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [tFormFinish, setTFormFinish] = useState('');
   const [tFormTags, setTFormTags] = useState('');
   const [tMapUrl, setTMapUrl] = useState('');
+  const [tBumpMapUrl, setTBumpMapUrl] = useState('');
+  const [tBumpScale, setTBumpScale] = useState('0.03');
+  const [tReflectionMapUrl, setTReflectionMapUrl] = useState('');
   const [tTileW, setTTileW] = useState('0.60');
   const [tTileH, setTTileH] = useState('0.60');
   const [tRoughness, setTRoughness] = useState('0.45');
   const [tMetalness, setTMetalness] = useState('0.05');
+  const [tReflectivity, setTReflectivity] = useState('0.50');
   const [tIsActive, setTIsActive] = useState(true);
   const [tIsPremium, setTIsPremium] = useState(false);
 
@@ -1211,10 +1215,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setTFormFinish('');
     setTFormTags('');
     setTMapUrl('');
+    setTBumpMapUrl('');
+    setTBumpScale('0.03');
+    setTReflectionMapUrl('');
     setTTileW('0.60');
     setTTileH('0.60');
     setTRoughness('0.45');
     setTMetalness('0.05');
+    setTReflectivity('0.50');
     setTIsActive(true);
     setTIsPremium(false);
   };
@@ -1228,10 +1236,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setTFormFinish(t.finish || '');
     setTFormTags((t.tags || []).join(', '));
     setTMapUrl(t.mapUrl);
+    setTBumpMapUrl(t.bumpMapUrl || '');
+    setTBumpScale(String(t.bumpScale ?? 0.03));
+    setTReflectionMapUrl(t.reflectionMapUrl || '');
     setTTileW(String(t.tileWidthM));
     setTTileH(String(t.tileHeightM));
     setTRoughness(String(t.roughness ?? 0.45));
     setTMetalness(String(t.metalness ?? 0.05));
+    setTReflectivity(String(t.reflectivity ?? 0.50));
     setTIsActive(t.isActive !== false);
     setTIsPremium(Boolean(t.isPremium));
   };
@@ -1239,9 +1251,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const handleSaveTexture = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!tName.trim() || !tMapUrl.trim()) {
-      showToast('error', 'Въведете име и файл/URL за текстурата.');
+      showToast('error', 'Въведете име и основна текстура (Diffuse / Base Map).');
       return;
     }
+
+    const parsedBumpScale = Number(tBumpScale);
+    const parsedRoughness = Number(tRoughness);
+    const parsedMetalness = Number(tMetalness);
+    const parsedReflectivity = Number(tReflectivity);
 
     const payload: CreateTextureInput = {
       name: tName.trim(),
@@ -1251,10 +1268,22 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       finish: tFormFinish.trim() || undefined,
       tags: parseTagsInput(tFormTags),
       mapUrl: tMapUrl.trim(),
+      bumpMapUrl: tBumpMapUrl.trim() || null,
+      bumpScale: Number.isFinite(parsedBumpScale)
+        ? Math.max(0, Math.min(1, parsedBumpScale))
+        : 0.03,
+      reflectionMapUrl: tReflectionMapUrl.trim() || null,
       tileWidthM: Math.max(0.05, Number(tTileW) || 0.6),
       tileHeightM: Math.max(0.05, Number(tTileH) || 0.6),
-      roughness: Math.max(0, Math.min(1, Number(tRoughness) || 0.45)),
-      metalness: Math.max(0, Math.min(1, Number(tMetalness) || 0.05)),
+      roughness: Number.isFinite(parsedRoughness)
+        ? Math.max(0, Math.min(1, parsedRoughness))
+        : 0.45,
+      metalness: Number.isFinite(parsedMetalness)
+        ? Math.max(0, Math.min(1, parsedMetalness))
+        : 0.05,
+      reflectivity: Number.isFinite(parsedReflectivity)
+        ? Math.max(0, Math.min(1, parsedReflectivity))
+        : 0.5,
       isActive: tIsActive,
       isPremium: tIsPremium,
     };
@@ -1269,7 +1298,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       resetTextureForm();
       await loadAllAdminData();
       await onCatalogUpdated();
-      showToast('success', 'Текстурата е запазена успешно.');
+      showToast('success', 'Текстурата и PBR картите са запазени успешно.');
     } catch (err) {
       showToast(
         'error',
@@ -2707,13 +2736,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         )}
 
         {/* =====================================================================
-            3. БИБЛИОТЕКА: ТЕКСТУРИ + КАТЕГОРИИ + ФИЛТРИ + ПАГИНАЦИЯ
+            3. БИБЛИОТЕКА: ТЕКСТУРИ + КАТЕГОРИИ + ФИЛТРИ + ПАГИНАЦИЯ + PBR КАРТИ
             ===================================================================== */}
         {section === 'textures' && (
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
               <div>
-                <h1 style={{ margin: 0, fontSize: '20px' }}>Библиотека: Текстури</h1>
+                <h1 style={{ margin: 0, fontSize: '20px' }}>Библиотека: Текстури (PBR материали)</h1>
                 <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#94a3b8' }}>
                   Показани <strong>{pagedTextures.length}</strong> от <strong>{filteredTextures.length}</strong> филтрирани (общо в базата: {textures.length})
                 </p>
@@ -2946,7 +2975,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               </div>
             </div>
 
-            {/* ФОРМА ЗА ТЕКСТУРА */}
+            {/* ФОРМА ЗА ТЕКСТУРА + PBR КАРТИ */}
             <form onSubmit={handleSaveTexture} style={panelCardStyle}>
               <h3 style={{ margin: '0 0 12px', fontSize: '14px' }}>
                 {editingTextureId ? `Редакция на текстура (${editingTextureId})` : '+ Нова текстура'}
@@ -3057,21 +3086,35 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 </div>
 
                 <div style={fieldStyle}>
-                  <label style={labelStyle}>Грапавост (Roughness 0–1)</label>
-                  <input
-                    type="number"
-                    step="0.05"
-                    min="0"
-                    max="1"
-                    className="input-control"
-                    value={tRoughness}
-                    onChange={(e) => setTRoughness(e.target.value)}
-                  />
+                  <label style={labelStyle}>Грапавост / Металност (0–1)</label>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      max="1"
+                      title="Грапавост (Roughness)"
+                      className="input-control"
+                      value={tRoughness}
+                      onChange={(e) => setTRoughness(e.target.value)}
+                    />
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      max="1"
+                      title="Металност (Metalness)"
+                      className="input-control"
+                      value={tMetalness}
+                      onChange={(e) => setTMetalness(e.target.value)}
+                    />
+                  </div>
                 </div>
               </div>
 
+              {/* ОСНОВНА ТЕКСТУРА (DIFFUSE / ALBEDO) */}
               <div style={{ ...fieldStyle, marginTop: '10px' }}>
-                <label style={labelStyle}>Изображение на текстурата (URL или качване) *</label>
+                <label style={labelStyle}>1. Основна текстура / Diffuse Map (URL или качване) *</label>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <input
                     type="text"
@@ -3095,7 +3138,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         try {
                           const url = await uploadTextureFile(f);
                           setTMapUrl(url);
-                          showToast('success', 'Текстурата е качена на хостинга.');
+                          showToast('success', 'Основната текстура е качена на хостинга.');
                         } catch (err) {
                           showToast('error', err instanceof Error ? err.message : 'Грешка при качване.');
                         } finally {
@@ -3105,6 +3148,151 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       }}
                     />
                   </label>
+                </div>
+              </div>
+
+              {/* PBR КАРТИ: BUMP MAP И REFLECTION MAP */}
+              <div style={{ ...subBoxStyle, marginTop: '10px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 600, color: '#e2e8f0', marginBottom: '8px' }}>
+                  PBR Карти за реалистичен релеф и отражения (по избор)
+                </div>
+
+                <div style={grid2Style}>
+                  {/* 2. BUMP MAP + СИЛА НА РЕЛЕФА */}
+                  <div style={fieldStyle}>
+                    <label style={labelStyle}>2. Карта за релеф / Bump Map (черно-бяла)</label>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <input
+                        type="text"
+                        className="input-control"
+                        style={{ flex: 1 }}
+                        value={tBumpMapUrl}
+                        onChange={(e) => setTBumpMapUrl(e.target.value)}
+                        placeholder="URL към bump/height карта..."
+                      />
+                      <label className="btn" style={{ cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                        Качи Bump
+                        <input
+                          type="file"
+                          accept=".png,.jpg,.jpeg,.webp"
+                          style={{ display: 'none' }}
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            setBusy(true);
+                            try {
+                              const url = await uploadTextureFile(f);
+                              setTBumpMapUrl(url);
+                              showToast('success', 'Bump картата е качена успешно.');
+                            } catch (err) {
+                              showToast('error', err instanceof Error ? err.message : 'Грешка при качване.');
+                            } finally {
+                              setBusy(false);
+                              e.target.value = '';
+                            }
+                          }}
+                        />
+                      </label>
+                      {tBumpMapUrl && (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: '4px 8px', color: '#fda4af' }}
+                          title="Премахни Bump картата"
+                          onClick={() => setTBumpMapUrl('')}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
+                      <span style={{ fontSize: '11px', color: '#94a3b8', whiteSpace: 'nowrap' }}>
+                        Сила на релефа (`bumpScale`):
+                      </span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="1"
+                        className="input-control"
+                        style={{ width: '90px', padding: '4px 8px' }}
+                        value={tBumpScale}
+                        onChange={(e) => setTBumpScale(e.target.value)}
+                      />
+                      <span style={{ fontSize: '10.5px', color: '#64748b' }}>
+                        (препоръчително 0.01 – 0.08)
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 3. REFLECTION MAP + ИНТЕНЗИТЕТ НА ОТРАЖЕНИЕ */}
+                  <div style={fieldStyle}>
+                    <label style={labelStyle}>3. Карта за отражение / Reflection Map</label>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <input
+                        type="text"
+                        className="input-control"
+                        style={{ flex: 1 }}
+                        value={tReflectionMapUrl}
+                        onChange={(e) => setTReflectionMapUrl(e.target.value)}
+                        placeholder="URL към reflection / specular карта..."
+                      />
+                      <label className="btn" style={{ cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                        Качи Reflection
+                        <input
+                          type="file"
+                          accept=".png,.jpg,.jpeg,.webp"
+                          style={{ display: 'none' }}
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            setBusy(true);
+                            try {
+                              const url = await uploadTextureFile(f);
+                              setTReflectionMapUrl(url);
+                              showToast('success', 'Reflection картата е качена успешно.');
+                            } catch (err) {
+                              showToast('error', err instanceof Error ? err.message : 'Грешка при качване.');
+                            } finally {
+                              setBusy(false);
+                              e.target.value = '';
+                            }
+                          }}
+                        />
+                      </label>
+                      {tReflectionMapUrl && (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: '4px 8px', color: '#fda4af' }}
+                          title="Премахни Reflection картата"
+                          onClick={() => setTReflectionMapUrl('')}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
+                      <span style={{ fontSize: '11px', color: '#94a3b8', whiteSpace: 'nowrap' }}>
+                        Отражение (`reflectivity` 0–1):
+                      </span>
+                      <input
+                        type="number"
+                        step="0.05"
+                        min="0"
+                        max="1"
+                        className="input-control"
+                        style={{ width: '90px', padding: '4px 8px' }}
+                        value={tReflectivity}
+                        onChange={(e) => setTReflectivity(e.target.value)}
+                      />
+                      <span style={{ fontSize: '10.5px', color: '#64748b' }}>
+                        (0 = матово, 1 = силен гланц)
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -3150,7 +3338,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       <th style={thStyle}>Превю</th>
                       <th style={thStyle}>Наименование</th>
                       <th style={thStyle}>Категория</th>
-                      <th style={thStyle}>Цвят / Финиш</th>
+                      <th style={thStyle}>Цвят / Финиш / PBR</th>
                       <th style={thStyle}>Рапорт (м)</th>
                       <th style={thStyle}>Достъп</th>
                       <th style={thStyle}>Действия</th>
@@ -3171,7 +3359,41 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           {t.sku && <div style={{ fontSize: '11px', color: '#94a3b8' }}>SKU: {t.sku}</div>}
                         </td>
                         <td style={tdStyle}>{getTextureCategoryLabel(t.category)}</td>
-                        <td style={tdStyle}>{[t.color, t.finish].filter(Boolean).join(' · ') || '—'}</td>
+                        <td style={tdStyle}>
+                          <div>{[t.color, t.finish].filter(Boolean).join(' · ') || '—'}</div>
+                          {(t.bumpMapUrl || t.reflectionMapUrl) && (
+                            <div style={{ display: 'flex', gap: '4px', marginTop: '3px', flexWrap: 'wrap' }}>
+                              {t.bumpMapUrl && (
+                                <span
+                                  style={{
+                                    fontSize: '10px',
+                                    padding: '1px 6px',
+                                    borderRadius: '4px',
+                                    backgroundColor: 'rgba(56, 189, 248, 0.15)',
+                                    color: '#38bdf8',
+                                    border: '1px solid rgba(56, 189, 248, 0.35)',
+                                  }}
+                                >
+                                  Bump ({t.bumpScale ?? 0.03})
+                                </span>
+                              )}
+                              {t.reflectionMapUrl && (
+                                <span
+                                  style={{
+                                    fontSize: '10px',
+                                    padding: '1px 6px',
+                                    borderRadius: '4px',
+                                    backgroundColor: 'rgba(167, 139, 250, 0.15)',
+                                    color: '#c4b5fd',
+                                    border: '1px solid rgba(167, 139, 250, 0.35)',
+                                  }}
+                                >
+                                  Reflection ({t.reflectivity ?? 0.5})
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
                         <td style={tdStyle}>
                           {t.tileWidthM} × {t.tileHeightM} м
                         </td>

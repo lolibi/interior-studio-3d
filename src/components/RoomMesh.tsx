@@ -101,7 +101,10 @@ interface ResolvedSurfaceMaterial {
   color: string;
   roughness: number;
   metalness: number;
+  envMapIntensity: number;
   map: THREE.Texture | null;
+  bumpMap: THREE.Texture | null;
+  bumpScale: number;
   normalMap: THREE.Texture | null;
   roughnessMap: THREE.Texture | null;
 }
@@ -300,7 +303,7 @@ function applyOrthogonalSnap(
 }
 
 function loadTextureWithFallback(
-  url: string | undefined,
+  url: string | null | undefined,
   isColor: boolean
 ): Promise<THREE.Texture | null> {
   if (!url) return Promise.resolve(null);
@@ -331,6 +334,59 @@ function loadTextureWithFallback(
   return attempt('anonymous').then((tex) => tex ?? attempt(null));
 }
 
+/**
+ * Конвертира Reflection/Specular карта (където бялото е силно отражение/гланц, а черното е мат)
+ * в PBR Roughness карта за Three.js (където ниската стойност е гланц, а високата е мат).
+ */
+function buildRoughnessFromReflectionTexture(
+  reflectionTex: THREE.Texture | null,
+  reflectivity: number
+): THREE.Texture | null {
+  if (!reflectionTex || !reflectionTex.image) return null;
+  const img = reflectionTex.image as HTMLImageElement | HTMLCanvasElement;
+  const width = (img as HTMLImageElement).naturalWidth || img.width || 0;
+  const height = (img as HTMLImageElement).naturalHeight || img.height || 0;
+  if (!width || !height) return null;
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.drawImage(img, 0, 0, width, height);
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const data = imageData.data;
+    const clampedRefl = Math.max(0, Math.min(1, reflectivity));
+
+    for (let i = 0; i < data.length; i += 4) {
+      const lum =
+        (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
+      // Усилваме контраста на гланца, за да може плочката да достигне реален огледален блясък (0.04),
+      // докато фугите остават матови (0.92).
+      const boostedLum = Math.pow(lum, 0.65);
+      const effectiveGloss = Math.min(1, boostedLum * (0.35 + clampedRefl * 0.95));
+      const roughByte = Math.round(
+        Math.max(0.04, Math.min(0.95, 1 - effectiveGloss * 0.94)) * 255
+      );
+      data[i] = roughByte;
+      data[i + 1] = roughByte;
+      data[i + 2] = roughByte;
+    }
+
+    ctx.putImageData(imageData, 0, 0);
+    const outTex = new THREE.CanvasTexture(canvas);
+    outTex.wrapS = THREE.RepeatWrapping;
+    outTex.wrapT = THREE.RepeatWrapping;
+    outTex.anisotropy = 8;
+    outTex.needsUpdate = true;
+    return outTex;
+  } catch {
+    return null;
+  }
+}
+
 function usePbrSurfaceMaterial(params: {
   color?: string;
   texture?: CatalogTexture | null;
@@ -354,45 +410,82 @@ function usePbrSurfaceMaterial(params: {
 
   const [loadedMaps, setLoadedMaps] = useState<{
     map: THREE.Texture | null;
+    bumpMap: THREE.Texture | null;
     normalMap: THREE.Texture | null;
     roughnessMap: THREE.Texture | null;
-  }>({ map: null, normalMap: null, roughnessMap: null });
+  }>({ map: null, bumpMap: null, normalMap: null, roughnessMap: null });
+
+  const reflectivityVal =
+    typeof texture?.reflectivity === 'number' ? texture.reflectivity : 0.5;
 
   useEffect(() => {
     if (!texture?.mapUrl) {
-      setLoadedMaps({ map: null, normalMap: null, roughnessMap: null });
+      setLoadedMaps({
+        map: null,
+        bumpMap: null,
+        normalMap: null,
+        roughnessMap: null,
+      });
       return;
     }
 
     let cancelled = false;
     let activeMaps: {
       map: THREE.Texture | null;
+      bumpMap: THREE.Texture | null;
       normalMap: THREE.Texture | null;
       roughnessMap: THREE.Texture | null;
-    } = { map: null, normalMap: null, roughnessMap: null };
+    } = { map: null, bumpMap: null, normalMap: null, roughnessMap: null };
 
     Promise.all([
       loadTextureWithFallback(texture.mapUrl, true),
+      loadTextureWithFallback(texture.bumpMapUrl, false),
       loadTextureWithFallback(texture.normalUrl, false),
       loadTextureWithFallback(texture.roughnessUrl, false),
-    ]).then(([map, normalMap, roughnessMap]) => {
+      texture.roughnessUrl
+        ? Promise.resolve(null)
+        : loadTextureWithFallback(texture.reflectionMapUrl, false),
+    ]).then(([map, bumpMap, normalMap, explicitRoughnessMap, rawReflectionMap]) => {
+      let resolvedRoughnessMap = explicitRoughnessMap;
+      if (!resolvedRoughnessMap && rawReflectionMap) {
+        resolvedRoughnessMap = buildRoughnessFromReflectionTexture(
+          rawReflectionMap,
+          reflectivityVal
+        );
+        rawReflectionMap.dispose();
+      }
+
       if (cancelled) {
         map?.dispose();
+        bumpMap?.dispose();
         normalMap?.dispose();
-        roughnessMap?.dispose();
+        resolvedRoughnessMap?.dispose();
         return;
       }
-      activeMaps = { map, normalMap, roughnessMap };
+      activeMaps = {
+        map,
+        bumpMap,
+        normalMap,
+        roughnessMap: resolvedRoughnessMap,
+      };
       setLoadedMaps(activeMaps);
     });
 
     return () => {
       cancelled = true;
       activeMaps.map?.dispose();
+      activeMaps.bumpMap?.dispose();
       activeMaps.normalMap?.dispose();
       activeMaps.roughnessMap?.dispose();
     };
-  }, [texture?.mapUrl, texture?.normalUrl, texture?.roughnessUrl]);
+  }, [
+    texture?.mapUrl,
+    texture?.bumpMapUrl,
+    texture?.normalUrl,
+    texture?.roughnessUrl,
+    texture?.reflectionMapUrl,
+    reflectivityVal,
+  ]);
 
   const configured = useMemo<ResolvedSurfaceMaterial>(() => {
     if (!texture || !loadedMaps.map) {
@@ -400,7 +493,10 @@ function usePbrSurfaceMaterial(params: {
         color,
         roughness: defaultRoughness,
         metalness: defaultMetalness,
+        envMapIntensity: 1,
         map: null,
+        bumpMap: null,
+        bumpScale: 0.03,
         normalMap: null,
         roughnessMap: null,
       };
@@ -437,11 +533,32 @@ function usePbrSurfaceMaterial(params: {
       return tex;
     };
 
+    const baseRoughness = texture.roughness ?? defaultRoughness;
+    const hasReflectionSetup =
+      Boolean(texture.reflectionMapUrl) || typeof texture.reflectivity === 'number';
+    const effectiveRoughness = loadedMaps.roughnessMap
+      ? 1
+      : hasReflectionSetup
+        ? Math.max(0.05, Math.min(1, baseRoughness * (1 - reflectivityVal * 0.72)))
+        : baseRoughness;
+    const envMapIntensity = hasReflectionSetup
+      ? 0.75 + reflectivityVal * 1.75
+      : 1;
+
+    const rawBumpScale =
+      typeof texture.bumpScale === 'number' ? texture.bumpScale : 0.04;
+    // Калибрираме bumpScale за реални архитектурни размери (в метри),
+    // за да се вижда ясно дълбочината на фугите при 3D оглед.
+    const calibratedBumpScale = rawBumpScale * 6.5;
+
     return {
       color: color || '#ffffff',
-      roughness: texture.roughness ?? defaultRoughness,
+      roughness: effectiveRoughness,
       metalness: texture.metalness ?? defaultMetalness,
+      envMapIntensity,
       map: applyTransform(loadedMaps.map),
+      bumpMap: applyTransform(loadedMaps.bumpMap),
+      bumpScale: calibratedBumpScale,
       normalMap: applyTransform(loadedMaps.normalMap),
       roughnessMap: applyTransform(loadedMaps.roughnessMap),
     };
@@ -455,6 +572,7 @@ function usePbrSurfaceMaterial(params: {
     uvw,
     defaultRoughness,
     defaultMetalness,
+    reflectivityVal,
   ]);
 
   return configured;
@@ -850,27 +968,33 @@ function WallSegmentItem({
             <boxGeometry args={[p.width, p.height, thickness]} />
             {/* 0: +X (end) */}
             <meshStandardMaterial
-              key={`end-${endMat.map?.uuid ?? 'none'}`}
+              key={`end-${endMat.map?.uuid ?? 'none'}-${endMat.bumpMap?.uuid ?? 'nb'}-${endMat.roughnessMap?.uuid ?? 'nr'}`}
               attach="material-0"
               color={endMat.color}
               map={endMat.map}
+              bumpMap={endMat.bumpMap}
+              bumpScale={endMat.bumpScale}
               normalMap={endMat.normalMap}
               roughnessMap={endMat.roughnessMap}
               roughness={endMat.roughness}
               metalness={endMat.metalness}
+              envMapIntensity={endMat.envMapIntensity}
               emissive={getEmissiveForSide('end')}
               emissiveIntensity={getEmissiveIntensityForSide('end')}
             />
             {/* 1: -X (start) */}
             <meshStandardMaterial
-              key={`start-${startMat.map?.uuid ?? 'none'}`}
+              key={`start-${startMat.map?.uuid ?? 'none'}-${startMat.bumpMap?.uuid ?? 'nb'}-${startMat.roughnessMap?.uuid ?? 'nr'}`}
               attach="material-1"
               color={startMat.color}
               map={startMat.map}
+              bumpMap={startMat.bumpMap}
+              bumpScale={startMat.bumpScale}
               normalMap={startMat.normalMap}
               roughnessMap={startMat.roughnessMap}
               roughness={startMat.roughness}
               metalness={startMat.metalness}
+              envMapIntensity={startMat.envMapIntensity}
               emissive={getEmissiveForSide('start')}
               emissiveIntensity={getEmissiveIntensityForSide('start')}
             />
@@ -888,27 +1012,33 @@ function WallSegmentItem({
             />
             {/* 4: +Z (front) */}
             <meshStandardMaterial
-              key={`front-${frontMat.map?.uuid ?? 'none'}`}
+              key={`front-${frontMat.map?.uuid ?? 'none'}-${frontMat.bumpMap?.uuid ?? 'nb'}-${frontMat.roughnessMap?.uuid ?? 'nr'}`}
               attach="material-4"
               color={frontMat.color}
               map={frontMat.map}
+              bumpMap={frontMat.bumpMap}
+              bumpScale={frontMat.bumpScale}
               normalMap={frontMat.normalMap}
               roughnessMap={frontMat.roughnessMap}
               roughness={frontMat.roughness}
               metalness={frontMat.metalness}
+              envMapIntensity={frontMat.envMapIntensity}
               emissive={getEmissiveForSide('front')}
               emissiveIntensity={getEmissiveIntensityForSide('front')}
             />
             {/* 5: -Z (back) */}
             <meshStandardMaterial
-              key={`back-${backMat.map?.uuid ?? 'none'}`}
+              key={`back-${backMat.map?.uuid ?? 'none'}-${backMat.bumpMap?.uuid ?? 'nb'}-${backMat.roughnessMap?.uuid ?? 'nr'}`}
               attach="material-5"
               color={backMat.color}
               map={backMat.map}
+              bumpMap={backMat.bumpMap}
+              bumpScale={backMat.bumpScale}
               normalMap={backMat.normalMap}
               roughnessMap={backMat.roughnessMap}
               roughness={backMat.roughness}
               metalness={backMat.metalness}
+              envMapIntensity={backMat.envMapIntensity}
               emissive={getEmissiveForSide('back')}
               emissiveIntensity={getEmissiveIntensityForSide('back')}
             />
@@ -1098,7 +1228,6 @@ function TerraceRailingSegmentMesh({
   const glassOpacity =
     typeof railing.glassOpacity === 'number' ? railing.glassOpacity : 0.34;
 
-  // Разпределение на междинни колонки през ~1.20 м
   const postPositions = useMemo(() => {
     const numSpans = Math.max(1, Math.round(length / 1.2));
     const list: number[] = [];
@@ -1108,7 +1237,6 @@ function TerraceRailingSegmentMesh({
     return list;
   }, [length]);
 
-  // Разпределение на вертикални метални пръчки през ~11 см
   const balusterPositions = useMemo(() => {
     if (style !== 'metal-bars') return [];
     const count = Math.max(2, Math.floor(length / 0.11));
@@ -1126,12 +1254,10 @@ function TerraceRailingSegmentMesh({
 
     return (
       <group position={[midX, 0, midZ]} rotation={[0, -angleRad, 0]}>
-        {/* Плътен зидан / панелен парапет */}
         <mesh position={[0, bodyH / 2, 0]} castShadow receiveShadow>
           <boxGeometry args={[length + wallT * 0.6, bodyH, wallT]} />
           <meshStandardMaterial color={mainColor} roughness={0.82} metalness={0.04} />
         </mesh>
-        {/* Горен бордюр / шапка (перваз) */}
         <mesh position={[0, bodyH + capH / 2, 0]} castShadow receiveShadow>
           <boxGeometry args={[length + wallT + 0.04, capH, wallT + 0.05]} />
           <meshStandardMaterial color="#cbd5e1" roughness={0.55} metalness={0.12} />
@@ -1149,7 +1275,6 @@ function TerraceRailingSegmentMesh({
 
     return (
       <group position={[midX, 0, midZ]} rotation={[0, -angleRad, 0]}>
-        {/* Основни носещи колонки */}
         {postPositions.map((px, idx) => (
           <mesh key={`post-${idx}`} position={[px, h / 2, 0]} castShadow>
             <boxGeometry args={[postSize, h, postSize]} />
@@ -1161,7 +1286,6 @@ function TerraceRailingSegmentMesh({
           </mesh>
         ))}
 
-        {/* Горна ръкохватка */}
         <mesh position={[0, topRailY, 0]} castShadow>
           <boxGeometry args={[length + postSize, railH, 0.055]} />
           <meshStandardMaterial
@@ -1171,7 +1295,6 @@ function TerraceRailingSegmentMesh({
           />
         </mesh>
 
-        {/* Долна хоризонтална шина */}
         <mesh position={[0, bottomRailY, 0]} castShadow>
           <boxGeometry args={[length, 0.025, 0.035]} />
           <meshStandardMaterial
@@ -1181,7 +1304,6 @@ function TerraceRailingSegmentMesh({
           />
         </mesh>
 
-        {/* Вертикални пръчки */}
         {!isTopView &&
           balusterPositions.map((bx, idx) => (
             <mesh
@@ -1201,7 +1323,6 @@ function TerraceRailingSegmentMesh({
     );
   }
 
-  // 'glass' (безрамково/точково стъкло с ръкохватка) или 'glass-framed' (стъкло в алуминиева рамка)
   const isFramed = style === 'glass-framed';
   const postSize = isFramed ? 0.048 : 0.038;
   const handrailH = 0.036;
@@ -1212,7 +1333,6 @@ function TerraceRailingSegmentMesh({
 
   return (
     <group position={[midX, 0, midZ]} rotation={[0, -angleRad, 0]}>
-      {/* Долен профил / обувка */}
       <mesh position={[0, bottomShoeH / 2, 0]} castShadow receiveShadow>
         <boxGeometry args={[length + postSize, bottomShoeH, 0.05]} />
         <meshStandardMaterial
@@ -1222,7 +1342,6 @@ function TerraceRailingSegmentMesh({
         />
       </mesh>
 
-      {/* Носещи колонки */}
       {postPositions.map((px, idx) => (
         <mesh key={`gpost-${idx}`} position={[px, h / 2, 0]} castShadow>
           <boxGeometry args={[postSize, h, postSize]} />
@@ -1234,7 +1353,6 @@ function TerraceRailingSegmentMesh({
         </mesh>
       ))}
 
-      {/* Горна ръкохватка */}
       <mesh position={[0, h - handrailH / 2, 0]} castShadow>
         <boxGeometry args={[length + postSize + 0.02, handrailH, 0.06]} />
         <meshStandardMaterial
@@ -1244,7 +1362,6 @@ function TerraceRailingSegmentMesh({
         />
       </mesh>
 
-      {/* Средна хоризонтална греда при glass-framed */}
       {isFramed && !isTopView && (
         <mesh position={[0, glassBottomY + glassH * 0.5, 0]}>
           <boxGeometry args={[length, 0.025, 0.035]} />
@@ -1256,7 +1373,6 @@ function TerraceRailingSegmentMesh({
         </mesh>
       )}
 
-      {/* Закалено стъкло */}
       {!isTopView && (
         <mesh position={[0, glassBottomY + glassH / 2, 0]}>
           <boxGeometry args={[Math.max(0.05, length - 0.02), glassH, 0.014]} />
@@ -1429,7 +1545,6 @@ function FloorZoneItem({
 
   return (
     <group>
-      {/* Конзолна стоманобетонна / облицована плоча под терасата */}
       {isTerrace && slabGeometry && (
         <mesh
           geometry={slabGeometry}
@@ -1445,7 +1560,6 @@ function FloorZoneItem({
         </mesh>
       )}
 
-      {/* Горна повърхност на пода / настилка на терасата */}
       <mesh
         geometry={geometry}
         position={[0, 0.005, 0]}
@@ -1478,20 +1592,22 @@ function FloorZoneItem({
         }}
       >
         <meshStandardMaterial
-          key={`fz-${mat.map?.uuid ?? 'none'}`}
+          key={`fz-${mat.map?.uuid ?? 'none'}-${mat.bumpMap?.uuid ?? 'nb'}-${mat.roughnessMap?.uuid ?? 'nr'}`}
           color={mat.color}
           map={mat.map}
+          bumpMap={mat.bumpMap}
+          bumpScale={mat.bumpScale}
           normalMap={mat.normalMap}
           roughnessMap={mat.roughnessMap}
           roughness={mat.roughness}
           metalness={mat.metalness}
+          envMapIntensity={mat.envMapIntensity}
           emissive={emissive}
           emissiveIntensity={emissiveIntensity}
           side={THREE.DoubleSide}
         />
       </mesh>
 
-      {/* Парапети по свободните краища на терасата */}
       {isTerrace &&
         activeRailing.enabled &&
         railingSegments.map((seg) => (
@@ -1503,7 +1619,6 @@ function FloorZoneItem({
           />
         ))}
 
-      {/* Манипулатори на ъглите при селектирана зона / тераса */}
       {!isInteractiveFloorMode &&
         isSelected &&
         zone.points.map((pt, idx) => {
@@ -2085,7 +2200,6 @@ export function RoomMesh({
 
   return (
     <group>
-      {/* 2D/3D ПИВОТ (TransformControls) за селектиран връх на стена, под, тераса или отвор */}
       {activePivotInfo && !isInteractiveFloorMode && (
         <>
           <group ref={setPivotTarget} position={activePivotInfo.position} />
@@ -2103,7 +2217,6 @@ export function RoomMesh({
         </>
       )}
 
-      {/* Основна плоча на пода */}
       <mesh
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0, -0.002, 0]}
@@ -2144,7 +2257,6 @@ export function RoomMesh({
         <meshStandardMaterial color="#1e293b" roughness={0.95} metalness={0.02} />
       </mesh>
 
-      {/* Индикатори върху краищата на стени при чертаене */}
       {isInteractiveFloorMode &&
         activeWalls.map((w) => (
           <group key={`snap-anchors-${w.id}`}>
@@ -2159,7 +2271,6 @@ export function RoomMesh({
           </group>
         ))}
 
-      {/* Визуализация на точките и линията при чертане / калибриране */}
       {isInteractiveFloorMode && (
         <>
           {activeDraftChain.map((pt, idx) => (
@@ -2232,10 +2343,8 @@ export function RoomMesh({
         </>
       )}
 
-      {/* 2D Архитектурна подложка */}
       {room.floorplan && <FloorplanUnderlayPlane floorplan={room.floorplan} />}
 
-      {/* Автоматични подове */}
       {uncoveredAutoPolys.map((poly, idx) => (
         <AutoClosedFloorPolygon
           key={`auto-floor-${idx}`}
@@ -2246,7 +2355,6 @@ export function RoomMesh({
         />
       ))}
 
-      {/* Подови зони и Тераси с парапети */}
       {activeZones.map((zone) => (
         <FloorZoneItem
           key={zone.id}
@@ -2269,7 +2377,6 @@ export function RoomMesh({
         />
       ))}
 
-      {/* Стени */}
       {activeWalls.map((wall) => (
         <WallSegmentItem
           key={wall.id}
@@ -2298,7 +2405,6 @@ export function RoomMesh({
         />
       ))}
 
-      {/* 2D Архитектурни дъги на отваряне на вратите */}
       {isTopView &&
         show2DDoorSwings &&
         activeWalls.map((w) => {
@@ -2379,7 +2485,6 @@ export function RoomMesh({
             });
         })}
 
-      {/* Свободни врати и прозорци */}
       {activeOpenings.map((op) => (
         <StandaloneOpeningItem
           key={op.id}
@@ -2391,7 +2496,6 @@ export function RoomMesh({
         />
       ))}
 
-      {/* Таван (само над вътрешните помещения, никога над терасите) */}
       {ceilingGeometries.map((geom, idx) => (
         <mesh
           key={`ceiling-${idx}`}

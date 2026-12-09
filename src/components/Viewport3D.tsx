@@ -211,7 +211,6 @@ function composite2DTexturedAnnotations(
     return [px, py];
   };
 
-  // 1. Размери на стените
   if (options.showWallDimensions) {
     const fontSize = Math.round(13 * uiScale);
     ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
@@ -260,7 +259,6 @@ function composite2DTexturedAnnotations(
     }
   }
 
-  // 2. Квадратури на помещенията и зоните
   if (options.showRoomAreas) {
     const labels: Array<{
       name: string;
@@ -1021,7 +1019,6 @@ function WalkthroughAndCaptureController({
       const ctrl = orbitRef.current;
       const prevTarget = ctrl ? ctrl.target.clone() : new THREE.Vector3();
 
-      // Изчисляваме границите и центъра на целия апартамент/помещение
       let minX = Infinity;
       let maxX = -Infinity;
       let minZ = Infinity;
@@ -1056,7 +1053,6 @@ function WalkthroughAndCaptureController({
         roomCz = polys[0].reduce((a, p) => a + p[1], 0) / polys[0].length;
       }
 
-      // Скриваме гизмота, коти, мрежа и маркери на ъгли по време на заснемане
       onExportCaptureModeChange?.(true);
 
       try {
@@ -1125,7 +1121,6 @@ function WalkthroughAndCaptureController({
             req.backgroundStyle === 'studio-light' ? '#eef2f6' : '#0b1120'
           );
         } else {
-          // Базов 3D рендер със затворен таван за AI
           onRoomCeilingToggle?.(true);
           if (req.cameraPlacement === 'auto-center') {
             const eyeY = Math.min(
@@ -1293,6 +1288,23 @@ export function Viewport3D({
     isDrawingWalls || isDrawingFloorZone || isCalibratingPlan;
   const isInteractionLocked =
     isBusyDrawingOrCalib || isMeasuring || isExportCapturing;
+
+  const interiorLightCenter = useMemo<[number, number, number]>(() => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const w of room.walls) {
+      minX = Math.min(minX, w.start[0], w.end[0]);
+      maxX = Math.max(maxX, w.start[0], w.end[0]);
+      minZ = Math.min(minZ, w.start[1], w.end[1]);
+      maxZ = Math.max(maxZ, w.start[1], w.end[1]);
+    }
+    const cx = Number.isFinite(minX) ? (minX + maxX) / 2 : 0;
+    const cz = Number.isFinite(minZ) ? (minZ + maxZ) / 2 : 0;
+    const cy = Math.max(1.4, room.ceilingHeightM - 0.35);
+    return [cx, cy, cz];
+  }, [room.walls, room.ceilingHeightM]);
 
   const formatDim = (meters: number) => {
     if (overlaySettings.dimensionUnit === 'cm') {
@@ -1514,7 +1526,14 @@ export function Viewport3D({
         />
       )}
 
-      <ambientLight intensity={room.showCeiling ? 0.8 : 0.65} />
+      <ambientLight intensity={room.showCeiling ? 0.48 : 0.38} />
+      <pointLight
+        position={interiorLightCenter}
+        intensity={room.showCeiling ? 1.8 : 1.15}
+        distance={18}
+        decay={1.4}
+        color="#fff8ee"
+      />
       <directionalLight
         position={[6, 9, 5]}
         intensity={1.35}
@@ -1530,27 +1549,56 @@ export function Viewport3D({
       />
 
       <Environment resolution={256}>
+        {/* Таванно студийно осветление */}
         <Lightformer
           form="rect"
-          intensity={1.6}
+          intensity={1.8}
           color="#ffffff"
           position={[0, 6, 0]}
           rotation={[Math.PI / 2, 0, 0]}
-          scale={[10, 10, 1]}
+          scale={[12, 12, 1]}
         />
+        {/* Прозоречни панели на нивото на стените за реални отблясъци върху плочки и мебели */}
         <Lightformer
-          form="circle"
-          intensity={1.2}
-          color="#e2e8f0"
-          position={[-6, 4, -4]}
-          scale={5}
+          form="rect"
+          intensity={2.4}
+          color="#f8fafc"
+          position={[0, 1.5, -8]}
+          rotation={[0, 0, 0]}
+          scale={[7, 3.2, 1]}
         />
         <Lightformer
           form="rect"
-          intensity={0.9}
+          intensity={2.1}
+          color="#fff7ed"
+          position={[8, 1.5, 0]}
+          rotation={[0, -Math.PI / 2, 0]}
+          scale={[7, 3.2, 1]}
+        />
+        <Lightformer
+          form="rect"
+          intensity={1.9}
+          color="#e2e8f0"
+          position={[-8, 1.5, 0]}
+          rotation={[0, Math.PI / 2, 0]}
+          scale={[7, 3.2, 1]}
+        />
+        <Lightformer
+          form="rect"
+          intensity={1.7}
+          color="#f1f5f9"
+          position={[0, 1.5, 8]}
+          rotation={[0, Math.PI, 0]}
+          scale={[7, 3.2, 1]}
+        />
+        {/* Мек околен обръч за плавни преходи при завъртане */}
+        <Lightformer
+          form="ring"
+          intensity={0.85}
           color="#cbd5e1"
-          position={[6, 3, 5]}
-          scale={[6, 3, 1]}
+          position={[0, 2.2, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+          scale={18}
         />
       </Environment>
 
