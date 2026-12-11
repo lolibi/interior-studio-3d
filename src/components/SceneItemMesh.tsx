@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { TransformControls } from '@react-three/drei';
 import type { ThreeEvent } from '@react-three/fiber';
-import { WALL_SNAP_CATEGORIES } from '../types/editor';
 import type {
   CatalogModel,
   CatalogTexture,
@@ -20,6 +19,7 @@ import {
   snapFurnitureToFurniture,
   snapFurnitureToWalls,
   type FurnitureBoxItem,
+  type LocalFootprintRect,
   type WallDistanceGuide,
 } from '../utils/furnitureSnap';
 import { FurnitureWallGuides } from './FurnitureWallGuides';
@@ -76,6 +76,134 @@ interface SceneItemMeshProps {
 
 const itemTextureCache = new Map<string, THREE.Texture>();
 const itemReflectionRoughnessCache = new Map<string, THREE.Texture>();
+const normalizedFootprintCache = new Map<string, LocalFootprintRect[]>();
+
+/**
+ * Извлича реалния 2D отпечатък в нормализирани координати [-0.5, 0.5] x [-0.5, 0.5]
+ * от нормализирания 3D модел (24x24 мрежа за висока точност при Г-образни и скосени ъглови модули).
+ */
+function extractNormalizedFootprint(
+  normalizedScene: THREE.Object3D,
+  w: number,
+  h: number,
+  d: number
+): LocalFootprintRect[] {
+  const GRID = 24;
+  const occupied = Array.from({ length: GRID }, () =>
+    Array<boolean>(GRID).fill(false)
+  );
+
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const samplePt = new THREE.Vector3();
+
+  const markPoint = (x: number, y: number, z: number) => {
+    if (y < h * 0.03 || y > h * 0.97) return;
+    const nx = x / w + 0.5;
+    const nz = z / d + 0.5;
+    if (nx < -0.02 || nx > 1.02 || nz < -0.02 || nz > 1.02) return;
+    const gx = Math.max(0, Math.min(GRID - 1, Math.floor(nx * GRID)));
+    const gz = Math.max(0, Math.min(GRID - 1, Math.floor(nz * GRID)));
+    occupied[gz][gx] = true;
+  };
+
+  normalizedScene.updateMatrixWorld(true);
+  normalizedScene.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const pos = mesh.geometry.attributes.position as
+      | THREE.BufferAttribute
+      | undefined;
+    if (!pos) return;
+
+    const index = mesh.geometry.index;
+    const triCount = index ? index.count / 3 : pos.count / 3;
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+      vA.fromBufferAttribute(pos, i0).applyMatrix4(mesh.matrixWorld);
+      vB.fromBufferAttribute(pos, i1).applyMatrix4(mesh.matrixWorld);
+      vC.fromBufferAttribute(pos, i2).applyMatrix4(mesh.matrixWorld);
+
+      markPoint(vA.x, vA.y, vA.z);
+      markPoint(vB.x, vB.y, vB.z);
+      markPoint(vC.x, vC.y, vC.z);
+
+      samplePt
+        .copy(vA)
+        .add(vB)
+        .add(vC)
+        .multiplyScalar(1 / 3);
+      markPoint(samplePt.x, samplePt.y, samplePt.z);
+
+      samplePt.copy(vA).add(vB).multiplyScalar(0.5);
+      markPoint(samplePt.x, samplePt.y, samplePt.z);
+
+      samplePt.copy(vB).add(vC).multiplyScalar(0.5);
+      markPoint(samplePt.x, samplePt.y, samplePt.z);
+
+      samplePt.copy(vC).add(vA).multiplyScalar(0.5);
+      markPoint(samplePt.x, samplePt.y, samplePt.z);
+    }
+  });
+
+  const rects: LocalFootprintRect[] = [];
+  let filledCount = 0;
+
+  for (let gz = 0; gz < GRID; gz++) {
+    let gx = 0;
+    while (gx < GRID) {
+      if (!occupied[gz][gx]) {
+        gx++;
+        continue;
+      }
+      let runEnd = gx;
+      while (runEnd + 1 < GRID && occupied[gz][runEnd + 1]) {
+        runEnd++;
+      }
+      filledCount += runEnd - gx + 1;
+      rects.push({
+        minX: gx / GRID - 0.5,
+        maxX: (runEnd + 1) / GRID - 0.5,
+        minZ: gz / GRID - 0.5,
+        maxZ: (gz + 1) / GRID - 0.5,
+      });
+      gx = runEnd + 1;
+    }
+  }
+
+  if (filledCount === 0 || filledCount >= GRID * GRID * 0.88) {
+    return [{ minX: -0.5, maxX: 0.5, minZ: -0.5, maxZ: 0.5 }];
+  }
+
+  return rects;
+}
+
+function buildScaledFootprint(
+  glbUrl: string | undefined,
+  widthM: number,
+  depthM: number,
+  mirrored?: boolean
+): LocalFootprintRect[] | undefined {
+  if (!glbUrl) return undefined;
+  const norm = normalizedFootprintCache.get(glbUrl);
+  if (!norm || norm.length === 0) return undefined;
+
+  return norm.map((r) => {
+    const rawMinX = r.minX * widthM;
+    const rawMaxX = r.maxX * widthM;
+    return {
+      minX: mirrored ? -rawMaxX : rawMinX,
+      maxX: mirrored ? -rawMinX : rawMaxX,
+      minZ: r.minZ * depthM,
+      maxZ: r.maxZ * depthM,
+    };
+  });
+}
 
 function getOrLoadItemTexture(
   url: string | null | undefined,
@@ -141,9 +269,12 @@ function buildRoughnessFromReflectionTexture(
     const clampedRefl = Math.max(0, Math.min(1, reflectivity));
 
     for (let i = 0; i < data.length; i += 4) {
-      const lum = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
+      const lum =
+        (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
       const effectiveGloss = lum * clampedRefl;
-      const roughByte = Math.round(Math.max(0.06, Math.min(1, 1 - effectiveGloss * 0.88)) * 255);
+      const roughByte = Math.round(
+        Math.max(0.06, Math.min(1, 1 - effectiveGloss * 0.88)) * 255
+      );
       data[i] = roughByte;
       data[i + 1] = roughByte;
       data[i + 2] = roughByte;
@@ -322,12 +453,14 @@ export function SceneItemMesh({
 
   const isLocked = Boolean(item.locked);
   const openingKind = isOpeningModelCategory(model.category);
-  const safeDims = model.dimensionsCm ?? { width: 100, height: 100, depth: 100 };
+  const safeDims = item.dimensionsCm ??
+    model.dimensionsCm ?? { width: 100, height: 100, depth: 100 };
   const targetW = Math.max(0.01, (safeDims.width || 100) / 100);
   const targetH = Math.max(0.01, (safeDims.height || 100) / 100);
   const targetD = Math.max(0.01, (safeDims.depth || 100) / 100);
 
-  const canSnapToWall = WALL_SNAP_CATEGORIES.includes(model.category);
+  // Всички мебели (вкл. гардероби и модули) поддържат прилепване към стена, когато магнитът е включен
+  const canSnapToWall = !openingKind;
   const slotLabelsSignature = JSON.stringify(model.materialSlotLabels ?? {});
 
   // Зареждане на .glb файла от сървъра и приравняване към базовите размери на кота Y = 0
@@ -373,6 +506,13 @@ export function SceneItemMesh({
           -center.z * scaleZ
         );
         rawScene.updateMatrixWorld(true);
+
+        if (!openingKind && !normalizedFootprintCache.has(model.glbUrl)) {
+          normalizedFootprintCache.set(
+            model.glbUrl,
+            extractNormalizedFootprint(rawScene, targetW, targetH, targetD)
+          );
+        }
 
         rawScene.traverse((child) => {
           const mesh = child as THREE.Mesh;
@@ -792,6 +932,8 @@ export function SceneItemMesh({
       const activeHeightM = targetH * Math.abs(groupObj.scale.y);
       const activeDepthM = targetD * Math.abs(groupObj.scale.z);
 
+      let wallSnapped = false;
+
       // 1) Снапване към стени и водещи линии
       if (walls.length > 0) {
         const snapped = snapFurnitureToWalls(
@@ -809,6 +951,7 @@ export function SceneItemMesh({
           groupObj.position.x = snapped.position[0];
           groupObj.position.z = snapped.position[2];
           groupObj.rotation.y = snapped.rotationY;
+          wallSnapped = true;
         }
 
         if (isDraggingRef.current) {
@@ -816,29 +959,38 @@ export function SceneItemMesh({
         }
       }
 
-      // 2) Снапване на мебел в мебел
+      // 2) Снапване на мебел в мебел (по реален 2D отпечатък; при залепена стена се плъзга само по нея)
       if (snapEnabled && sceneObjects.length > 0) {
         const otherBoxes: FurnitureBoxItem[] = sceneObjects
           .filter((o) => o.instanceId !== item.instanceId)
           .map((o) => {
             const m = models.find((catM) => catM.id === o.modelId);
-            const dims = m?.dimensionsCm ??
-              o.dimensionsCm ?? { width: 100, height: 100, depth: 100 };
+            const dims = o.dimensionsCm ??
+              m?.dimensionsCm ?? { width: 100, height: 100, depth: 100 };
+            const wM = Math.max(
+              0.05,
+              ((dims.width || 100) / 100) * Math.abs(o.scale[0])
+            );
+            const hM = Math.max(
+              0.05,
+              ((dims.height || 100) / 100) * Math.abs(o.scale[1])
+            );
+            const dM = Math.max(
+              0.05,
+              ((dims.depth || 100) / 100) * Math.abs(o.scale[2])
+            );
             return {
               instanceId: o.instanceId,
               position: o.position,
               rotationY: o.rotation[1],
-              widthM: Math.max(
-                0.05,
-                ((dims.width || 100) / 100) * Math.abs(o.scale[0])
-              ),
-              heightM: Math.max(
-                0.05,
-                ((dims.height || 100) / 100) * Math.abs(o.scale[1])
-              ),
-              depthM: Math.max(
-                0.05,
-                ((dims.depth || 100) / 100) * Math.abs(o.scale[2])
+              widthM: wM,
+              heightM: hM,
+              depthM: dM,
+              localFootprint: buildScaledFootprint(
+                m?.glbUrl,
+                wM,
+                dM,
+                o.mirrored
               ),
             };
           });
@@ -851,7 +1003,14 @@ export function SceneItemMesh({
             widthM: activeWidthM,
             heightM: activeHeightM,
             depthM: activeDepthM,
-            snapDistanceM: 0.04,
+            localFootprint: buildScaledFootprint(
+              model.glbUrl,
+              activeWidthM,
+              activeDepthM,
+              item.mirrored
+            ),
+            lockedToWall: wallSnapped,
+            snapDistanceM: 0.06,
           }
         );
 
