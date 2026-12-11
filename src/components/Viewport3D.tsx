@@ -10,6 +10,7 @@ import {
   OrbitControls,
   OrthographicCamera,
   PerspectiveCamera,
+  TransformControls,
 } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import type {
@@ -40,6 +41,11 @@ import type {
   RenderCaptureRequest,
   RenderCaptureResult,
 } from './ExportRenderModal';
+import {
+  snapFurnitureToWalls,
+  type WallDistanceGuide,
+} from '../utils/furnitureSnap';
+import { FurnitureWallGuides } from './FurnitureWallGuides';
 
 export type ViewportCameraMode = '3d' | 'top';
 
@@ -54,6 +60,21 @@ export interface WalkthroughRequest {
   eyeHeightM: number;
   fovDeg: number;
   seq: number;
+}
+
+export interface GroupTransformUpdate {
+  instanceId: string;
+  position: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+}
+
+interface ItemWrapperRegistry {
+  [instanceId: string]: THREE.Group | undefined;
+}
+
+interface ItemWrapperRegistryRef {
+  current: ItemWrapperRegistry;
 }
 
 interface Viewport3DProps {
@@ -115,8 +136,9 @@ interface Viewport3DProps {
   models: CatalogModel[];
   textures?: CatalogTexture[];
   selectedInstanceId: string | null;
+  selectedInstanceIds?: string[];
   transformTool: TransformTool;
-  onSelectObject: (instanceId: string | null) => void;
+  onSelectObject: (instanceId: string | null, additive?: boolean) => void;
   onMaterialsDiscovered?: (
     instanceId: string,
     slots: DiscoveredMaterialSlot[]
@@ -127,6 +149,7 @@ interface Viewport3DProps {
     rotation: [number, number, number],
     scale: [number, number, number]
   ) => void;
+  onGroupTransformChange?: (updates: GroupTransformUpdate[]) => void;
 }
 
 interface SegmentDimensionBadge {
@@ -139,6 +162,353 @@ interface SegmentDimensionBadge {
 interface MeasureSnapResult {
   point: [number, number];
   snappedTo: 'wall' | 'furniture' | 'corner' | 'grid';
+}
+
+function getItemDimensionsM(
+  obj: SceneObject,
+  models: CatalogModel[]
+): { widthM: number; heightM: number; depthM: number } {
+  const sx = Math.abs(obj.scale[0] || 1);
+  const sy = Math.abs(obj.scale[1] || 1);
+  const sz = Math.abs(obj.scale[2] || 1);
+
+  if (obj.parametric?.kind === 'wardrobe' && obj.parametric.wardrobe) {
+    return {
+      widthM: Math.max(0.1, ((obj.parametric.wardrobe.widthCm || 120) / 100) * sx),
+      heightM: Math.max(0.1, ((obj.parametric.wardrobe.heightCm || 200) / 100) * sy),
+      depthM: Math.max(0.1, ((obj.parametric.wardrobe.depthCm || 60) / 100) * sz),
+    };
+  }
+  if (obj.parametric?.kind === 'kitchen' && obj.parametric.kitchen) {
+    const k = obj.parametric.kitchen;
+    const hCm =
+      k.layoutMode === 'tall-column'
+        ? k.tallCabinetHeightCm || 215
+        : k.layoutMode === 'base-only'
+          ? k.baseHeightCm || 85
+          : (k.baseHeightCm || 85) +
+            (k.backsplashHeightCm || 60) +
+            (k.wallCabinetHeightCm || 72);
+    return {
+      widthM: Math.max(0.1, ((k.widthCm || 200) / 100) * sx),
+      heightM: Math.max(0.1, (hCm / 100) * sy),
+      depthM: Math.max(0.1, ((k.depthCm || 60) / 100) * sz),
+    };
+  }
+
+  const model = models.find((m) => m.id === obj.modelId);
+  const dims = obj.dimensionsCm ?? model?.dimensionsCm;
+  return {
+    widthM: Math.max(0.05, ((dims?.width || 80) / 100) * sx),
+    heightM: Math.max(0.05, ((dims?.height || 80) / 100) * sy),
+    depthM: Math.max(0.05, ((dims?.depth || 80) / 100) * sz),
+  };
+}
+
+interface GroupTransformGizmoProps {
+  items: SceneObject[];
+  models: CatalogModel[];
+  walls: WallSegment[];
+  snapEnabled: boolean;
+  transformTool: TransformTool;
+  itemWrappersRef: ItemWrapperRegistryRef;
+  onCommitGroupTransform: (updates: GroupTransformUpdate[]) => void;
+  onDraggingChange: (dragging: boolean) => void;
+}
+
+function GroupTransformGizmo({
+  items,
+  models,
+  walls,
+  snapEnabled,
+  transformTool,
+  itemWrappersRef,
+  onCommitGroupTransform,
+  onDraggingChange,
+}: GroupTransformGizmoProps) {
+  const [pivotObj, setPivotObj] = useState(null as THREE.Group | null);
+  const [wallGuides, setWallGuides] = useState([] as WallDistanceGuide[]);
+  const isDraggingRef = useRef(false);
+
+  const dragStartRef = useRef(
+    null as {
+      pivotPos: THREE.Vector3;
+      pivotQuat: THREE.Quaternion;
+      pivotScale: THREE.Vector3;
+      halfWidthM: number;
+      backOffsetM: number;
+      itemsSnapshot: Array<{
+        instanceId: string;
+        position: THREE.Vector3;
+        quaternion: THREE.Quaternion;
+        scale: THREE.Vector3;
+        invStartMatrix: THREE.Matrix4;
+      }>;
+    } | null
+  );
+
+  const resetLiveWrappers = useCallback(() => {
+    const registry = itemWrappersRef.current;
+    for (const key of Object.keys(registry)) {
+      const wrapper = registry[key];
+      if (wrapper) {
+        wrapper.position.set(0, 0, 0);
+        wrapper.quaternion.identity();
+        wrapper.scale.set(1, 1, 1);
+      }
+    }
+  }, [itemWrappersRef]);
+
+  useEffect(() => {
+    return () => {
+      resetLiveWrappers();
+    };
+  }, [resetLiveWrappers]);
+
+  const bounds = useMemo(() => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+
+    for (const obj of items) {
+      const { widthM, heightM, depthM } = getItemDimensionsM(obj, models);
+      const hw = widthM / 2;
+      const hd = depthM / 2;
+      const yaw = obj.rotation[1] || 0;
+      const cos = Math.abs(Math.cos(yaw));
+      const sin = Math.abs(Math.sin(yaw));
+      const extX = hw * cos + hd * sin;
+      const extZ = hw * sin + hd * cos;
+
+      minX = Math.min(minX, obj.position[0] - extX);
+      maxX = Math.max(maxX, obj.position[0] + extX);
+      minY = Math.min(minY, obj.position[1]);
+      maxY = Math.max(maxY, obj.position[1] + heightM);
+      minZ = Math.min(minZ, obj.position[2] - extZ);
+      maxZ = Math.max(maxZ, obj.position[2] + extZ);
+    }
+
+    if (!Number.isFinite(minX)) {
+      return {
+        cx: 0,
+        cy: 0,
+        cz: 0,
+        w: 1,
+        h: 1,
+        d: 1,
+      };
+    }
+
+    return {
+      cx: (minX + maxX) / 2,
+      cy: Math.max(0, minY),
+      cz: (minZ + maxZ) / 2,
+      w: Math.max(0.15, maxX - minX),
+      h: Math.max(0.15, maxY - minY),
+      d: Math.max(0.15, maxZ - minZ),
+    };
+  }, [items, models]);
+
+  useEffect(() => {
+    if (!pivotObj || isDraggingRef.current) return;
+    pivotObj.position.set(bounds.cx, bounds.cy, bounds.cz);
+    pivotObj.rotation.set(0, 0, 0);
+    pivotObj.scale.set(1, 1, 1);
+  }, [pivotObj, bounds.cx, bounds.cy, bounds.cz]);
+
+  const computeSnappedUpdates = (applyLivePreview: boolean): GroupTransformUpdate[] => {
+    if (!pivotObj || !dragStartRef.current) return [];
+    const snap0 = dragStartRef.current;
+
+    if (pivotObj.position.y < 0) {
+      pivotObj.position.y = 0;
+    }
+
+    let wallSnapRotated = false;
+    if (transformTool === 'translate' && walls.length > 0) {
+      const snapped = snapFurnitureToWalls(
+        [pivotObj.position.x, pivotObj.position.y, pivotObj.position.z],
+        pivotObj.rotation.y,
+        walls,
+        {
+          backOffsetM: snap0.backOffsetM,
+          halfWidthM: snap0.halfWidthM,
+          snapDistanceM: snapEnabled ? 0.34 : 0,
+        }
+      );
+
+      if (snapEnabled && snapped.snapped) {
+        pivotObj.position.x = snapped.position[0];
+        pivotObj.position.z = snapped.position[2];
+        if (Math.abs(snapped.rotationY - pivotObj.rotation.y) > 1e-4) {
+          pivotObj.rotation.y = snapped.rotationY;
+          wallSnapRotated = true;
+        }
+      }
+
+      if (isDraggingRef.current) {
+        setWallGuides(snapped.guides);
+      }
+    }
+
+    pivotObj.updateMatrixWorld(true);
+    const invStartQuat = snap0.pivotQuat.clone().invert();
+    const deltaQuat = pivotObj.quaternion.clone().multiply(invStartQuat);
+    const shouldApplyRotation = transformTool === 'rotate' || wallSnapRotated;
+
+    const sxRatio = Math.min(8, Math.max(0.15, Math.abs(pivotObj.scale.x)));
+    const syRatio = Math.min(8, Math.max(0.15, Math.abs(pivotObj.scale.y)));
+    const szRatio = Math.min(8, Math.max(0.15, Math.abs(pivotObj.scale.z)));
+    const uniformScaleRatio = (sxRatio + syRatio + szRatio) / 3;
+
+    const targetMat = new THREE.Matrix4();
+    const deltaMat = new THREE.Matrix4();
+    const livePos = new THREE.Vector3();
+    const liveQuat = new THREE.Quaternion();
+    const liveScale = new THREE.Vector3();
+
+    const updates: GroupTransformUpdate[] = [];
+    for (const entry of snap0.itemsSnapshot) {
+      const relPos = entry.position.clone().sub(snap0.pivotPos);
+
+      if (transformTool === 'scale') {
+        relPos.multiplyScalar(uniformScaleRatio);
+      } else if (shouldApplyRotation) {
+        relPos.applyQuaternion(deltaQuat);
+      }
+
+      const nextPos = pivotObj.position.clone().add(relPos);
+      if (nextPos.y < 0) nextPos.y = 0;
+
+      const nextQuat = shouldApplyRotation
+        ? deltaQuat.clone().multiply(entry.quaternion)
+        : entry.quaternion.clone();
+      const nextEuler = new THREE.Euler().setFromQuaternion(nextQuat, 'XYZ');
+
+      const nextScaleVec =
+        transformTool === 'scale'
+          ? entry.scale.clone().multiplyScalar(uniformScaleRatio)
+          : entry.scale.clone();
+
+      if (applyLivePreview) {
+        const wrapper = itemWrappersRef.current[entry.instanceId];
+        if (wrapper) {
+          targetMat.compose(nextPos, nextQuat, nextScaleVec);
+          deltaMat.multiplyMatrices(targetMat, entry.invStartMatrix);
+          deltaMat.decompose(livePos, liveQuat, liveScale);
+          wrapper.position.copy(livePos);
+          wrapper.quaternion.copy(liveQuat);
+          wrapper.scale.copy(liveScale);
+        }
+      }
+
+      updates.push({
+        instanceId: entry.instanceId,
+        position: [
+          Number(nextPos.x.toFixed(4)),
+          Number(nextPos.y.toFixed(4)),
+          Number(nextPos.z.toFixed(4)),
+        ],
+        rotation: [
+          Number(nextEuler.x.toFixed(4)),
+          Number(nextEuler.y.toFixed(4)),
+          Number(nextEuler.z.toFixed(4)),
+        ],
+        scale: [
+          Number(Math.abs(nextScaleVec.x).toFixed(4)),
+          Number(Math.abs(nextScaleVec.y).toFixed(4)),
+          Number(Math.abs(nextScaleVec.z).toFixed(4)),
+        ],
+      });
+    }
+
+    return updates;
+  };
+
+  const anyLocked = items.some((it) => Boolean(it.locked));
+  if (items.length < 2 || anyLocked) return null;
+
+  return (
+    <>
+      <group
+        ref={setPivotObj}
+        position={[bounds.cx, bounds.cy, bounds.cz]}
+      >
+        <mesh position={[0, bounds.h / 2, 0]}>
+          <boxGeometry args={[bounds.w + 0.04, bounds.h + 0.04, bounds.d + 0.04]} />
+          <meshBasicMaterial
+            color="#2dd4bf"
+            wireframe
+            transparent
+            opacity={0.45}
+          />
+        </mesh>
+      </group>
+
+      {wallGuides.length > 0 && <FurnitureWallGuides guides={wallGuides} />}
+
+      {pivotObj && (
+        <TransformControls
+          object={pivotObj}
+          mode={transformTool}
+          showY={transformTool !== 'translate'}
+          onMouseDown={() => {
+            if (!pivotObj) return;
+            isDraggingRef.current = true;
+            onDraggingChange(true);
+            resetLiveWrappers();
+            dragStartRef.current = {
+              pivotPos: pivotObj.position.clone(),
+              pivotQuat: pivotObj.quaternion.clone(),
+              pivotScale: pivotObj.scale.clone(),
+              halfWidthM: bounds.w / 2,
+              backOffsetM: bounds.d / 2,
+              itemsSnapshot: items.map((it) => {
+                const pos = new THREE.Vector3(
+                  it.position[0],
+                  it.position[1],
+                  it.position[2]
+                );
+                const quat = new THREE.Quaternion().setFromEuler(
+                  new THREE.Euler(it.rotation[0], it.rotation[1], it.rotation[2])
+                );
+                const scl = new THREE.Vector3(
+                  Math.abs(it.scale[0] || 1),
+                  Math.abs(it.scale[1] || 1),
+                  Math.abs(it.scale[2] || 1)
+                );
+                const startMat = new THREE.Matrix4().compose(pos, quat, scl);
+                return {
+                  instanceId: it.instanceId,
+                  position: pos,
+                  quaternion: quat,
+                  scale: scl,
+                  invStartMatrix: startMat.invert(),
+                };
+              }),
+            };
+          }}
+          onObjectChange={() => {
+            computeSnappedUpdates(true);
+          }}
+          onMouseUp={() => {
+            const updates = computeSnappedUpdates(false);
+            resetLiveWrappers();
+            isDraggingRef.current = false;
+            onDraggingChange(false);
+            setWallGuides([]);
+            dragStartRef.current = null;
+            if (updates.length > 0) {
+              onCommitGroupTransform(updates);
+            }
+          }}
+        />
+      )}
+    </>
+  );
 }
 
 function computePolygonAreaM2(pts: [number, number][]): number {
@@ -393,23 +763,7 @@ function getObjectFootprintCorners(
   obj: SceneObject,
   models: CatalogModel[]
 ): [number, number][] {
-  let widthM = 0.8;
-  let depthM = 0.8;
-
-  if (obj.parametric?.kind === 'wardrobe' && obj.parametric.wardrobe) {
-    widthM = (obj.parametric.wardrobe.widthCm || 120) / 100;
-    depthM = (obj.parametric.wardrobe.depthCm || 60) / 100;
-  } else if (obj.parametric?.kind === 'kitchen' && obj.parametric.kitchen) {
-    widthM = (obj.parametric.kitchen.widthCm || 200) / 100;
-    depthM = (obj.parametric.kitchen.depthCm || 60) / 100;
-  } else {
-    const model = models.find((m) => m.id === obj.modelId);
-    const dims = obj.dimensionsCm ?? model?.dimensionsCm;
-    if (dims) {
-      widthM = ((dims.width || 80) / 100) * Math.abs(obj.scale[0] || 1);
-      depthM = ((dims.depth || 80) / 100) * Math.abs(obj.scale[2] || 1);
-    }
-  }
+  const { widthM, depthM } = getItemDimensionsM(obj, models);
 
   const hw = widthM / 2;
   const hd = depthM / 2;
@@ -1270,18 +1624,44 @@ export function Viewport3D({
   models,
   textures = [],
   selectedInstanceId,
+  selectedInstanceIds,
   transformTool,
   onSelectObject,
   onMaterialsDiscovered,
   onTransformChange,
+  onGroupTransformChange,
 }: Viewport3DProps) {
   const orbitRef = useRef<OrbitControlsImpl | null>(null);
+  const itemWrappersRef = useRef({} as ItemWrapperRegistry);
   const [isDraggingObject, setIsDraggingObject] = useState(false);
   const [measurements, setMeasurements] = useState<MeasurementRecord[]>([]);
   const [isExportCapturing, setIsExportCapturing] = useState(false);
 
   const [editingDimWallId, setEditingDimWallId] = useState<string | null>(null);
   const [editingDimValue, setEditingDimValue] = useState('');
+
+  const effectiveSelectedIds = useMemo(() => {
+    if (selectedInstanceIds && selectedInstanceIds.length > 0) {
+      return selectedInstanceIds;
+    }
+    return selectedInstanceId ? [selectedInstanceId] : [];
+  }, [selectedInstanceIds, selectedInstanceId]);
+
+  const effectiveSelectedSet = useMemo(
+    () => new Set(effectiveSelectedIds),
+    [effectiveSelectedIds]
+  );
+
+  const multiSelectedObjects = useMemo(() => {
+    if (effectiveSelectedIds.length < 2) return [];
+    return sceneObjects.filter((o) => effectiveSelectedSet.has(o.instanceId));
+  }, [effectiveSelectedIds.length, effectiveSelectedSet, sceneObjects]);
+
+  const isMultiSelectionActive =
+    !isGuest &&
+    !isMeasuring &&
+    !isExportCapturing &&
+    multiSelectedObjects.length >= 2;
 
   const isTopOrtho = viewMode === 'top';
   const isBusyDrawingOrCalib =
@@ -1549,7 +1929,6 @@ export function Viewport3D({
       />
 
       <Environment resolution={256}>
-        {/* Таванно студийно осветление */}
         <Lightformer
           form="rect"
           intensity={1.8}
@@ -1558,7 +1937,6 @@ export function Viewport3D({
           rotation={[Math.PI / 2, 0, 0]}
           scale={[12, 12, 1]}
         />
-        {/* Прозоречни панели на нивото на стените за реални отблясъци върху плочки и мебели */}
         <Lightformer
           form="rect"
           intensity={2.4}
@@ -1591,7 +1969,6 @@ export function Viewport3D({
           rotation={[0, Math.PI, 0]}
           scale={[7, 3.2, 1]}
         />
-        {/* Мек околен обръч за плавни преходи при завъртане */}
         <Lightformer
           form="ring"
           intensity={0.85}
@@ -1900,10 +2277,10 @@ export function Viewport3D({
       })}
 
       {sceneObjects.map((obj) => {
-        const handleSelectThis = (id: string) => {
+        const handleSelectThis = (id: string, additive?: boolean) => {
           if (isGuest) return;
           if (!isInteractionLocked) {
-            onSelectObject(id);
+            onSelectObject(id, additive);
             onSelectWall?.(null);
             onSelectStandaloneOpening?.(null);
             onSelectFloorZone?.(null);
@@ -1913,24 +2290,40 @@ export function Viewport3D({
           }
         };
 
+        const isPrimarySelected =
+          !isGuest &&
+          !isInteractionLocked &&
+          obj.instanceId === selectedInstanceId;
+        const isInMultiSelection =
+          !isGuest &&
+          !isInteractionLocked &&
+          effectiveSelectedSet.has(obj.instanceId);
+
+        const bindWrapperRef = (el: THREE.Group | null) => {
+          if (el) {
+            itemWrappersRef.current[obj.instanceId] = el;
+          } else {
+            delete itemWrappersRef.current[obj.instanceId];
+          }
+        };
+
         if (obj.parametric) {
           return (
-            <ParametricFurnitureMesh
-              key={obj.instanceId}
-              item={obj}
-              config={obj.parametric}
-              textures={textures}
-              walls={room.walls}
-              isSelected={
-                !isGuest &&
-                !isInteractionLocked &&
-                obj.instanceId === selectedInstanceId
-              }
-              transformTool={transformTool}
-              onSelect={handleSelectThis}
-              onTransformChange={onTransformChange}
-              onDraggingChange={setIsDraggingObject}
-            />
+            <group key={obj.instanceId} ref={bindWrapperRef}>
+              <ParametricFurnitureMesh
+                item={obj}
+                config={obj.parametric}
+                textures={textures}
+                walls={room.walls}
+                isSelected={isPrimarySelected}
+                isMultiSelected={isInMultiSelection}
+                hideGizmo={isMultiSelectionActive}
+                transformTool={transformTool}
+                onSelect={handleSelectThis}
+                onTransformChange={onTransformChange}
+                onDraggingChange={setIsDraggingObject}
+              />
+            </group>
           );
         }
 
@@ -1938,28 +2331,48 @@ export function Viewport3D({
         if (!model) return null;
 
         return (
-          <SceneItemMesh
-            key={obj.instanceId}
-            item={obj}
-            model={model}
-            textures={textures}
-            walls={room.walls}
-            sceneObjects={sceneObjects}
-            models={models}
-            snapEnabled={snapEnabled}
-            isSelected={
-              !isGuest &&
-              !isInteractionLocked &&
-              obj.instanceId === selectedInstanceId
-            }
-            transformTool={transformTool}
-            onSelect={handleSelectThis}
-            onMaterialsDiscovered={onMaterialsDiscovered}
-            onTransformChange={onTransformChange}
-            onDraggingChange={setIsDraggingObject}
-          />
+          <group key={obj.instanceId} ref={bindWrapperRef}>
+            <SceneItemMesh
+              item={obj}
+              model={model}
+              textures={textures}
+              walls={room.walls}
+              sceneObjects={sceneObjects}
+              models={models}
+              snapEnabled={snapEnabled}
+              isSelected={isPrimarySelected}
+              isMultiSelected={isInMultiSelection}
+              hideGizmo={isMultiSelectionActive}
+              transformTool={transformTool}
+              onSelect={handleSelectThis}
+              onMaterialsDiscovered={onMaterialsDiscovered}
+              onTransformChange={onTransformChange}
+              onDraggingChange={setIsDraggingObject}
+            />
+          </group>
         );
       })}
+
+      {isMultiSelectionActive && (
+        <GroupTransformGizmo
+          items={multiSelectedObjects}
+          models={models}
+          walls={room.walls}
+          snapEnabled={snapEnabled}
+          transformTool={transformTool}
+          itemWrappersRef={itemWrappersRef}
+          onCommitGroupTransform={(updates) => {
+            if (onGroupTransformChange) {
+              onGroupTransformChange(updates);
+            } else {
+              for (const u of updates) {
+                onTransformChange(u.instanceId, u.position, u.rotation, u.scale);
+              }
+            }
+          }}
+          onDraggingChange={setIsDraggingObject}
+        />
+      )}
 
       <OrbitControls
         key={viewMode}

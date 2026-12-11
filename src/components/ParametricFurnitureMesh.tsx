@@ -27,8 +27,10 @@ export interface ParametricFurnitureMeshProps {
   textures: CatalogTexture[];
   walls?: WallSegment[];
   isSelected: boolean;
+  isMultiSelected?: boolean;
+  hideGizmo?: boolean;
   transformTool: TransformTool;
-  onSelect: (instanceId: string) => void;
+  onSelect: (instanceId: string, additive?: boolean) => void;
   onTransformChange: (
     instanceId: string,
     position: [number, number, number],
@@ -1847,6 +1849,8 @@ export function ParametricFurnitureMesh({
   textures,
   walls = [],
   isSelected,
+  isMultiSelected = false,
+  hideGizmo = false,
   transformTool,
   onSelect,
   onTransformChange,
@@ -1898,6 +1902,33 @@ export function ParametricFurnitureMesh({
     };
   }, [config, item.scale, item.mirrored]);
 
+  const highlightBounds = useMemo(() => {
+    if (config.kind === 'wardrobe' && config.wardrobe) {
+      return {
+        w: Math.max(0.4, config.wardrobe.widthCm / 100),
+        h: Math.max(1.0, config.wardrobe.heightCm / 100),
+        d: Math.max(0.35, config.wardrobe.depthCm / 100),
+      };
+    }
+    if (config.kind === 'kitchen' && config.kitchen) {
+      const k = config.kitchen;
+      const w = Math.max(0.4, k.widthCm / 100);
+      const d = Math.max(0.45, k.depthCm / 100);
+      const h =
+        k.layoutMode === 'tall-column'
+          ? Math.max(1.6, k.tallCabinetHeightCm / 100)
+          : k.layoutMode === 'base-only'
+            ? Math.max(0.65, k.baseHeightCm / 100)
+            : Math.max(
+                1.8,
+                (k.baseHeightCm + k.backsplashHeightCm + k.wallCabinetHeightCm) /
+                  100
+              );
+      return { w, h, d };
+    }
+    return { w: 1.2, h: 1.0, d: 0.6 };
+  }, [config]);
+
   useEffect(() => {
     if (!targetObj || isDraggingRef.current) return;
     targetObj.position.set(item.position[0], item.position[1], item.position[2]);
@@ -1938,6 +1969,8 @@ export function ParametricFurnitureMesh({
     }
   };
 
+  const showSelectionBox = isSelected || isMultiSelected;
+
   return (
     <>
       <group
@@ -1952,7 +1985,8 @@ export function ParametricFurnitureMesh({
         onClick={(e) => {
           e.stopPropagation();
           if (e.delta > 4) return;
-          onSelect(item.instanceId);
+          const additive = Boolean(e.shiftKey || e.ctrlKey || e.metaKey);
+          onSelect(item.instanceId, additive);
         }}
       >
         {config.kind === 'wardrobe' && config.wardrobe ? (
@@ -1960,13 +1994,37 @@ export function ParametricFurnitureMesh({
         ) : config.kind === 'kitchen' && config.kitchen ? (
           <KitchenGeometry spec={config.kitchen} textures={textures} />
         ) : null}
+
+        {showSelectionBox && (
+          <mesh position={[0, highlightBounds.h / 2, 0]}>
+            <boxGeometry
+              args={[
+                highlightBounds.w + 0.02,
+                highlightBounds.h + 0.02,
+                highlightBounds.d + 0.02,
+              ]}
+            />
+            <meshBasicMaterial
+              color={
+                isLocked
+                  ? '#f59e0b'
+                  : isMultiSelected && !isSelected
+                    ? '#2dd4bf'
+                    : '#38bdf8'
+              }
+              wireframe
+              transparent
+              opacity={0.45}
+            />
+          </mesh>
+        )}
       </group>
 
-      {isSelected && !isLocked && wallGuides.length > 0 && (
+      {isSelected && !hideGizmo && !isLocked && wallGuides.length > 0 && (
         <FurnitureWallGuides guides={wallGuides} />
       )}
 
-      {isSelected && targetObj && !isLocked && (
+      {isSelected && !hideGizmo && targetObj && !isLocked && (
         <TransformControls
           object={targetObj}
           mode={transformTool}

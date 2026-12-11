@@ -59,8 +59,10 @@ interface SceneItemMeshProps {
   models?: CatalogModel[];
   snapEnabled?: boolean;
   isSelected: boolean;
+  isMultiSelected?: boolean;
+  hideGizmo?: boolean;
   transformTool: TransformTool;
-  onSelect: (instanceId: string) => void;
+  onSelect: (instanceId: string, additive?: boolean) => void;
   onMaterialsDiscovered?: (
     instanceId: string,
     slots: DiscoveredMaterialSlot[]
@@ -426,6 +428,8 @@ export function SceneItemMesh({
   models = [],
   snapEnabled = true,
   isSelected,
+  isMultiSelected = false,
+  hideGizmo = false,
   transformTool,
   onSelect,
   onMaterialsDiscovered,
@@ -1123,7 +1127,8 @@ export function SceneItemMesh({
 
   function handleClick(e: ThreeEvent<MouseEvent>) {
     e.stopPropagation();
-    onSelect(item.instanceId);
+    const additive = Boolean(e.shiftKey || e.ctrlKey || e.metaKey);
+    onSelect(item.instanceId, additive);
   }
 
   const activeBoxW =
@@ -1132,6 +1137,8 @@ export function SceneItemMesh({
     targetH * (openingKind ? Math.abs(item.scale[1] || 1) : 1);
   const activeBoxD =
     targetD * (openingKind ? Math.abs(item.scale[2] || 1) : 1);
+
+  const showSelectionBox = isSelected || isMultiSelected;
 
   return (
     <>
@@ -1149,7 +1156,7 @@ export function SceneItemMesh({
           </mesh>
         )}
 
-        {isSelected && (
+        {showSelectionBox && (
           <mesh position={[0, activeBoxH / 2, 0]}>
             <boxGeometry
               args={[
@@ -1160,7 +1167,13 @@ export function SceneItemMesh({
             />
             <meshBasicMaterial
               color={
-                isLocked ? '#f59e0b' : openingKind ? '#c084fc' : '#38bdf8'
+                isLocked
+                  ? '#f59e0b'
+                  : isMultiSelected && !isSelected
+                    ? '#2dd4bf'
+                    : openingKind
+                      ? '#c084fc'
+                      : '#38bdf8'
               }
               wireframe
               transparent
@@ -1170,11 +1183,11 @@ export function SceneItemMesh({
         )}
       </group>
 
-      {isSelected && !isLocked && wallGuides.length > 0 && (
+      {isSelected && !hideGizmo && !isLocked && wallGuides.length > 0 && (
         <FurnitureWallGuides guides={wallGuides} />
       )}
 
-      {isSelected && groupObj && !isLocked && (
+      {isSelected && !hideGizmo && groupObj && !isLocked && (
         <TransformControls
           object={groupObj}
           mode={transformTool}

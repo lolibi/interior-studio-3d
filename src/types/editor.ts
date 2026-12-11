@@ -212,6 +212,8 @@ export interface PlacedObject {
   scale: [number, number, number];
   mirrored?: boolean;
   locked?: boolean;
+  groupId?: string;
+  groupName?: string;
   dimensionsCm?: DimensionsCm;
   scaleMode?: ScaleMode;
   scaleConstraints?: ScaleConstraints;

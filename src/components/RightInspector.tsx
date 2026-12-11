@@ -53,6 +53,7 @@ interface RightInspectorProps {
   selectedStandaloneOpening: StandaloneOpening | null;
   selectedFloorZone: FloorZone | null;
   selectedObject: SceneObject | null;
+  selectedInstanceIds?: string[];
   selectedModel: CatalogModel | null;
   discoveredMaterialSlots: DiscoveredMaterialSlot[];
 
@@ -112,7 +113,14 @@ interface RightInspectorProps {
 
   onUpdateRoomCeiling: (patch: Partial<RoomConfig>) => void;
 
-  onSelectInstance: (instanceId: string | null) => void;
+  onSelectInstance: (instanceId: string | null, additive?: boolean) => void;
+  onGroupSelected?: () => void;
+  onUngroupSelected?: () => void;
+  onRotateGroupYBy?: (degrees: number) => void;
+  onToggleLockGroup?: () => void;
+  onDuplicateGroup?: () => void;
+  onDeleteGroup?: () => void;
+
   onTransformChange: (
     instanceId: string,
     position: [number, number, number],
@@ -282,6 +290,7 @@ export function RightInspector({
   selectedStandaloneOpening,
   selectedFloorZone,
   selectedObject,
+  selectedInstanceIds = [],
   selectedModel,
   discoveredMaterialSlots,
   selectedWallVertex,
@@ -321,6 +330,12 @@ export function RightInspector({
   onDeleteFloorZone,
   onUpdateRoomCeiling,
   onSelectInstance,
+  onGroupSelected,
+  onUngroupSelected,
+  onRotateGroupYBy,
+  onToggleLockGroup,
+  onDuplicateGroup,
+  onDeleteGroup,
   onTransformChange,
   onRotateYBy,
   onToggleMirrorSelected,
@@ -344,6 +359,32 @@ export function RightInspector({
   const [uvwRotationDeg, setUvwRotationDeg] = useState(0);
 
   const [isSceneOverviewOpen, setIsSceneOverviewOpen] = useState(false);
+
+  const effectiveSelectedIds =
+    selectedInstanceIds.length > 0
+      ? selectedInstanceIds
+      : selectedObject
+        ? [selectedObject.instanceId]
+        : [];
+  const effectiveSelectedSet = new Set(effectiveSelectedIds);
+  const multiSelectedObjects = sceneObjects.filter((o) =>
+    effectiveSelectedSet.has(o.instanceId)
+  );
+  const isMultiObjectSelection = multiSelectedObjects.length >= 2;
+  const anySelectedHasGroup = multiSelectedObjects.some((o) =>
+    Boolean(o.groupId)
+  );
+  const allSelectedAreLocked =
+    multiSelectedObjects.length > 0 &&
+    multiSelectedObjects.every((o) => Boolean(o.locked));
+  const sharedGroupName = (() => {
+    if (multiSelectedObjects.length === 0) return null;
+    const gid = multiSelectedObjects[0].groupId;
+    if (!gid) return null;
+    const allSame = multiSelectedObjects.every((o) => o.groupId === gid);
+    if (!allSame) return null;
+    return multiSelectedObjects[0].groupName || 'Група мебели';
+  })();
 
   const hasFloorInSelection = selectedSurfaces.some((s) => s.kind === 'floor');
   const hasWallInSelection = selectedSurfaces.some((s) => s.kind === 'wall');
@@ -470,7 +511,8 @@ export function RightInspector({
       selectedWall ||
       selectedStandaloneOpening ||
       selectedFloorZone ||
-      selectedObject
+      selectedObject ||
+      isMultiObjectSelection
   );
 
   const activeZoneRailing = selectedFloorZone
@@ -1847,8 +1889,155 @@ export function RightInspector({
           </div>
         )}
 
-        {/* 5. ИЗБРАНА МЕБЕЛ / ВРАТА / ПРОЗОРЕЦ / 3D ОБЕКТ */}
-        {selectedObject && (
+        {/* 5. ГРУПА / МУЛТИСЕЛЕКЦИЯ ОТ МЕБЕЛИ (2+ ИЗБРАНИ ОБЕКТА) */}
+        {isMultiObjectSelection && (
+          <div
+            style={{
+              backgroundColor: '#062022',
+              border: '1px solid #2dd4bf',
+              borderRadius: '6px',
+              padding: '10px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '6px',
+              }}
+            >
+              <span
+                className="section-label"
+                style={{ color: '#2dd4bf', marginBottom: 0 }}
+              >
+                🔗{' '}
+                {sharedGroupName
+                  ? `${sharedGroupName} (${multiSelectedObjects.length})`
+                  : `Избрани мебели (${multiSelectedObjects.length})`}
+              </span>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: '2px 6px', fontSize: '10px' }}
+                onClick={() => onSelectInstance(null)}
+              >
+                Изчисти
+              </button>
+            </div>
+
+            <div
+              style={{
+                fontSize: '10px',
+                color: '#99f6e4',
+                lineHeight: 1.4,
+                maxHeight: '64px',
+                overflowY: 'auto',
+                backgroundColor: '#041416',
+                border: '1px solid #134e4a',
+                borderRadius: '4px',
+                padding: '5px 7px',
+              }}
+            >
+              {multiSelectedObjects
+                .map((o) => `${o.name || 'Обект'}${o.locked ? ' 🔒' : ''}`)
+                .join(' • ')}
+            </div>
+
+            <div style={{ display: 'flex', gap: '6px' }}>
+              {onGroupSelected && !sharedGroupName && (
+                <button
+                  type="button"
+                  className="btn btn-active"
+                  style={{ flex: 1, fontSize: '11px' }}
+                  onClick={onGroupSelected}
+                  title="Обедини избраните мебели в обща група (Ctrl+G)"
+                >
+                  🔗 Групирай (Ctrl+G)
+                </button>
+              )}
+              {onUngroupSelected && anySelectedHasGroup && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ flex: 1, fontSize: '11px' }}
+                  onClick={onUngroupSelected}
+                  title="Разгрупирай избраните мебели (Ctrl+Shift+G)"
+                >
+                  🔓 Разгрупирай
+                </button>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: '4px' }}>
+              <button
+                type="button"
+                className="btn"
+                style={{ flex: 1, fontSize: '10px' }}
+                disabled={allSelectedAreLocked}
+                onClick={() =>
+                  onRotateGroupYBy ? onRotateGroupYBy(-90) : onRotateYBy(-90)
+                }
+              >
+                -90°
+              </button>
+              <button
+                type="button"
+                className="btn"
+                style={{ flex: 1, fontSize: '10px' }}
+                disabled={allSelectedAreLocked}
+                onClick={() =>
+                  onRotateGroupYBy ? onRotateGroupYBy(90) : onRotateYBy(90)
+                }
+              >
+                +90°
+              </button>
+              <button
+                type="button"
+                className={`btn ${allSelectedAreLocked ? 'btn-active' : ''}`}
+                style={{ padding: '4px 8px', fontSize: '10px' }}
+                title="Заключи / Отключи всички избрани"
+                onClick={() =>
+                  onToggleLockGroup
+                    ? onToggleLockGroup()
+                    : onToggleLockSelected?.()
+                }
+              >
+                {allSelectedAreLocked ? '🔒' : '🔓'}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: '4px 8px', fontSize: '10px' }}
+                onClick={() =>
+                  onDuplicateGroup ? onDuplicateGroup() : onDuplicateSelected()
+                }
+              >
+                Копие
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                style={{ padding: '4px 8px', fontSize: '10px' }}
+                onClick={() =>
+                  onDeleteGroup ? onDeleteGroup() : onDeleteSelected()
+                }
+              >
+                Изтрий
+              </button>
+            </div>
+
+            <div style={{ fontSize: '10px', color: '#5eead4' }}>
+              Съвет: Използвайте 3D контролера в сцената, за да местите, въртите или мащабирате групата заедно.
+            </div>
+          </div>
+        )}
+
+        {/* 6. ИЗБРАНА ЕДИНИЧНА МЕБЕЛ / ВРАТА / ПРОЗОРЕЦ / 3D ОБЕКТ */}
+        {!isMultiObjectSelection && selectedObject && (
           <div
             style={{
               backgroundColor: '#0f172a',
@@ -1929,6 +2118,34 @@ export function RightInspector({
                 </button>
               </div>
             </div>
+
+            {selectedObject.groupId && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  backgroundColor: '#062022',
+                  border: '1px solid #0d9488',
+                  borderRadius: '4px',
+                  padding: '4px 7px',
+                  fontSize: '10px',
+                  color: '#5eead4',
+                }}
+              >
+                <span>🔗 Част от {selectedObject.groupName || 'група'}</span>
+                {onUngroupSelected && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: '1px 6px', fontSize: '9.5px' }}
+                    onClick={onUngroupSelected}
+                  >
+                    Разгрупирай
+                  </button>
+                )}
+              </div>
+            )}
 
             {selectedOpeningKind && (
               <div
@@ -2241,7 +2458,7 @@ export function RightInspector({
         {/* ПРАЗЕН ИНСПЕКТОР + ПЪЛЕН СПИСЪК НА ЕЛЕМЕНТИТЕ В СЦЕНАТА */}
         {!hasActiveSelection && (
           <div className="empty-state-box">
-            Кликни върху стена, под, тераса, врата или мебел в 3D/2D изгледа, за да видиш и редактираш свойствата му.
+            Кликни върху стена, под, тераса, врата или мебел в 3D/2D изгледа (или Shift+клик за мултиселекция и Ctrl+G за групиране).
           </div>
         )}
 
@@ -2366,19 +2583,29 @@ export function RightInspector({
               {sceneObjects.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                   <span style={{ fontSize: '10px', color: '#64748b' }}>
-                    Мебели в сцената:
+                    Мебели в сцената (Shift+клик за група):
                   </span>
-                  {sceneObjects.map((obj) => (
-                    <button
-                      key={obj.instanceId}
-                      type="button"
-                      className={`btn ${selectedObject?.instanceId === obj.instanceId ? 'btn-active' : ''}`}
-                      style={{ textAlign: 'left', fontSize: '11px', padding: '4px 6px' }}
-                      onClick={() => onSelectInstance(obj.instanceId)}
-                    >
-                      🪑 {obj.name || 'Обект'} {obj.locked ? '🔒' : ''}
-                    </button>
-                  ))}
+                  {sceneObjects.map((obj) => {
+                    const isObjSelected = effectiveSelectedSet.has(obj.instanceId);
+                    return (
+                      <button
+                        key={obj.instanceId}
+                        type="button"
+                        className={`btn ${isObjSelected ? 'btn-active' : ''}`}
+                        style={{ textAlign: 'left', fontSize: '11px', padding: '4px 6px' }}
+                        onClick={(e) =>
+                          onSelectInstance(
+                            obj.instanceId,
+                            e.shiftKey || e.ctrlKey || e.metaKey
+                          )
+                        }
+                      >
+                        {obj.groupId ? '🔗' : '🪑'} {obj.name || 'Обект'}{' '}
+                        {obj.groupName ? `[${obj.groupName}]` : ''}{' '}
+                        {obj.locked ? '🔒' : ''}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>

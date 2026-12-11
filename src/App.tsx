@@ -62,6 +62,7 @@ import { TopBar } from './components/TopBar';
 import { CatalogDrawer } from './components/CatalogDrawer';
 import { Viewport3D } from './components/Viewport3D';
 import type {
+  GroupTransformUpdate,
   ViewportCameraMode,
   WalkthroughRequest,
 } from './components/Viewport3D';
@@ -264,6 +265,9 @@ function normalizeLoadedObjects(rawObjects: any): SceneObject[] {
     modelId: o.modelId || 'unknown-model',
     name: o.name || 'Обект',
     category: o.category || 'other',
+    groupId: typeof o.groupId === 'string' && o.groupId ? o.groupId : undefined,
+    groupName:
+      typeof o.groupName === 'string' && o.groupName ? o.groupName : undefined,
     locked: Boolean(o.locked),
     position: Array.isArray(o.position)
       ? [
@@ -379,10 +383,10 @@ export function App() {
     useState<SceneObject | null>(null);
   const [bomModalOpen, setBomModalOpen] = useState<boolean>(false);
 
-  // Селекция на обекти, стени, отвори, подови зони и повърхности
-  const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(
-    null
-  );
+  // Селекция на обекти (единична и групова), стени, отвори, подови зони и повърхности
+  const [selectedInstanceIds, setSelectedInstanceIds] = useState<string[]>([]);
+  const selectedInstanceId = selectedInstanceIds[0] ?? null;
+
   const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
   const [selectedOpeningId, setSelectedOpeningId] = useState<string | null>(
     null
@@ -434,6 +438,260 @@ export function App() {
       setStatusMessage(null);
     }, 3500);
   }, []);
+
+  // Почистване на невалидни ID-та от мултиселекцията при Undo/Redo или изтриване
+  useEffect(() => {
+    const validIds = new Set(sceneObjects.map((o) => o.instanceId));
+    setSelectedInstanceIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [sceneObjects]);
+
+  // Избор на обект(и) с поддръжка на Shift/Ctrl мултиселекция и автоматично разширяване на групи
+  const handleSelectObject = useCallback(
+    (instanceId: string | null, additive = false) => {
+      if (!instanceId) {
+        setSelectedInstanceIds([]);
+        return;
+      }
+
+      const clickedObj = sceneObjects.find((o) => o.instanceId === instanceId);
+      const groupMembers =
+        clickedObj?.groupId
+          ? sceneObjects
+              .filter((o) => o.groupId === clickedObj.groupId)
+              .map((o) => o.instanceId)
+          : [instanceId];
+
+      setSelectedInstanceIds((prev) => {
+        if (!additive) {
+          return groupMembers;
+        }
+        const prevSet = new Set(prev);
+        const allAlreadySelected = groupMembers.every((id) => prevSet.has(id));
+        if (allAlreadySelected) {
+          return prev.filter((id) => !groupMembers.includes(id));
+        }
+        const merged = [...prev];
+        for (const id of groupMembers) {
+          if (!prevSet.has(id)) {
+            merged.push(id);
+          }
+        }
+        return merged;
+      });
+
+      setSelectedWallId(null);
+      setSelectedFloorZoneId(null);
+      setSelectedStandaloneOpeningId(null);
+      setSelectedSurfaces([]);
+    },
+    [sceneObjects]
+  );
+
+  // Групиране на избраните мебели (Ctrl+G)
+  const handleGroupSelected = useCallback(() => {
+    if (selectedInstanceIds.length < 2) {
+      showStatus('Избери поне 2 мебели (със Shift + клик), за да ги групираш.');
+      return;
+    }
+    const newGroupId = `grp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const groupNumber =
+      new Set(
+        sceneObjects
+          .map((o) => o.groupId)
+          .filter((g): g is string => Boolean(g))
+      ).size + 1;
+    const newGroupName = `Група ${groupNumber}`;
+    const selectedSet = new Set(selectedInstanceIds);
+
+    setSceneState(
+      (curr) => ({
+        ...curr,
+        objects: curr.objects.map((o) =>
+          selectedSet.has(o.instanceId)
+            ? { ...o, groupId: newGroupId, groupName: newGroupName }
+            : o
+        ),
+      }),
+      true
+    );
+    showStatus(
+      `🔗 Обединени ${selectedInstanceIds.length} мебели в „${newGroupName}“.`
+    );
+  }, [selectedInstanceIds, sceneObjects, setSceneState, showStatus]);
+
+  // Разгрупиране на избраните мебели (Ctrl+Shift+G)
+  const handleUngroupSelected = useCallback(() => {
+    if (selectedInstanceIds.length === 0) return;
+    const selectedSet = new Set(selectedInstanceIds);
+    const hasAnyGroup = sceneObjects.some(
+      (o) => selectedSet.has(o.instanceId) && Boolean(o.groupId)
+    );
+    if (!hasAnyGroup) {
+      showStatus('Избраните мебели не са в група.');
+      return;
+    }
+
+    setSceneState(
+      (curr) => ({
+        ...curr,
+        objects: curr.objects.map((o) =>
+          selectedSet.has(o.instanceId)
+            ? { ...o, groupId: undefined, groupName: undefined }
+            : o
+        ),
+      }),
+      true
+    );
+    showStatus('🔓 Групата е разгрупирана.');
+  }, [selectedInstanceIds, sceneObjects, setSceneState, showStatus]);
+
+  // Завъртане на цялата селекция около общия ѝ център
+  const handleRotateGroupYBy = useCallback(
+    (deg: number) => {
+      if (selectedInstanceIds.length === 0) return;
+      const selectedSet = new Set(selectedInstanceIds);
+      const targets = sceneObjects.filter(
+        (o) => selectedSet.has(o.instanceId) && !o.locked
+      );
+      if (targets.length === 0) return;
+
+      const cx =
+        targets.reduce((acc, o) => acc + o.position[0], 0) / targets.length;
+      const cz =
+        targets.reduce((acc, o) => acc + o.position[2], 0) / targets.length;
+      const rad = (deg * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+
+      setSceneState(
+        (curr) => ({
+          ...curr,
+          objects: curr.objects.map((o) => {
+            if (!selectedSet.has(o.instanceId) || o.locked) return o;
+            const dx = o.position[0] - cx;
+            const dz = o.position[2] - cz;
+            const nx = cx + dx * cos + dz * sin;
+            const nz = cz - dx * sin + dz * cos;
+            return {
+              ...o,
+              position: [
+                Number(nx.toFixed(4)),
+                o.position[1],
+                Number(nz.toFixed(4)),
+              ],
+              rotation: [
+                o.rotation[0],
+                Number((o.rotation[1] + rad).toFixed(4)),
+                o.rotation[2],
+              ],
+            };
+          }),
+        }),
+        true
+      );
+    },
+    [selectedInstanceIds, sceneObjects, setSceneState]
+  );
+
+  // Заключване / отключване на всички избрани мебели
+  const handleToggleLockGroup = useCallback(() => {
+    if (selectedInstanceIds.length === 0) return;
+    const selectedSet = new Set(selectedInstanceIds);
+    const targets = sceneObjects.filter((o) => selectedSet.has(o.instanceId));
+    const shouldLock = targets.some((o) => !o.locked);
+
+    setSceneState(
+      (curr) => ({
+        ...curr,
+        objects: curr.objects.map((o) =>
+          selectedSet.has(o.instanceId) ? { ...o, locked: shouldLock } : o
+        ),
+      }),
+      true
+    );
+    showStatus(
+      shouldLock
+        ? `🔒 Заключени ${targets.length} мебели.`
+        : `🔓 Отключени ${targets.length} мебели.`
+    );
+  }, [selectedInstanceIds, sceneObjects, setSceneState, showStatus]);
+
+  // Дублиране на избраните мебели (със запазване на груповата връзка при копието)
+  const handleDuplicateGroup = useCallback(() => {
+    if (selectedInstanceIds.length === 0) return;
+    const selectedSet = new Set(selectedInstanceIds);
+    const targets = sceneObjects.filter((o) => selectedSet.has(o.instanceId));
+    if (targets.length === 0) return;
+
+    const groupIdMap = new Map<string, string>();
+    const copies: SceneObject[] = targets.map((orig, idx) => {
+      let nextGroupId = orig.groupId;
+      let nextGroupName = orig.groupName;
+      if (orig.groupId) {
+        if (!groupIdMap.has(orig.groupId)) {
+          groupIdMap.set(
+            orig.groupId,
+            `grp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`
+          );
+        }
+        nextGroupId = groupIdMap.get(orig.groupId);
+        nextGroupName = orig.groupName
+          ? `${orig.groupName} (копие)`
+          : undefined;
+      }
+
+      return {
+        ...orig,
+        instanceId: `inst-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        groupId: nextGroupId,
+        groupName: nextGroupName,
+        locked: false,
+        position: [
+          Number((orig.position[0] + 0.45).toFixed(4)),
+          orig.position[1],
+          Number((orig.position[2] + 0.45).toFixed(4)),
+        ],
+      };
+    });
+
+    setSceneState(
+      (curr) => ({
+        ...curr,
+        objects: [...curr.objects, ...copies],
+      }),
+      true
+    );
+    setSelectedInstanceIds(copies.map((c) => c.instanceId));
+    showStatus(`📋 Дублирани ${copies.length} мебели.`);
+  }, [selectedInstanceIds, sceneObjects, setSceneState, showStatus]);
+
+  // Изтриване на всички отключени избрани мебели
+  const handleDeleteGroup = useCallback(() => {
+    if (selectedInstanceIds.length === 0) return;
+    const selectedSet = new Set(selectedInstanceIds);
+    const unlockedIds = new Set(
+      sceneObjects
+        .filter((o) => selectedSet.has(o.instanceId) && !o.locked)
+        .map((o) => o.instanceId)
+    );
+    if (unlockedIds.size === 0) {
+      showStatus('🔒 Избраните мебели са заключени.');
+      return;
+    }
+
+    setSceneState(
+      (curr) => ({
+        ...curr,
+        objects: curr.objects.filter((o) => !unlockedIds.has(o.instanceId)),
+      }),
+      true
+    );
+    setSelectedInstanceIds((prev) => prev.filter((id) => !unlockedIds.has(id)));
+    showStatus(`🗑 Изтрити ${unlockedIds.size} мебели.`);
+  }, [selectedInstanceIds, sceneObjects, setSceneState, showStatus]);
 
   // Бързо превключване на видимостта на тавана
   const handleToggleCeiling = useCallback(() => {
@@ -567,7 +825,7 @@ export function App() {
     refreshCatalogAndScenes();
   }, [refreshMe, refreshCatalogAndScenes]);
 
-  // Клавишни комбинации (Escape, Undo, Redo, Delete)
+  // Клавишни комбинации (Escape, Undo, Redo, Group Ctrl+G, Ungroup Ctrl+Shift+G, Delete)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -587,19 +845,21 @@ export function App() {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        if (!currentUser) return;
+        if (e.shiftKey) {
+          handleUngroupSelected();
+        } else {
+          handleGroupSelected();
+        }
+        return;
+      }
+
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedObject && !selectedObject.locked) {
+        if (selectedInstanceIds.length > 0) {
           e.preventDefault();
-          setSceneState(
-            (curr) => ({
-              ...curr,
-              objects: curr.objects.filter(
-                (o) => o.instanceId !== selectedObject.instanceId
-              ),
-            }),
-            true
-          );
-          setSelectedInstanceId(null);
+          handleDeleteGroup();
           return;
         }
         if (selectedWallId) {
@@ -647,7 +907,7 @@ export function App() {
         setIsCalibratingPlan(false);
         setCalibPoints([]);
         setHoverPoint(null);
-        setSelectedInstanceId(null);
+        setSelectedInstanceIds([]);
         setSelectedWallId(null);
         setSelectedOpeningId(null);
         setSelectedStandaloneOpeningId(null);
@@ -667,7 +927,10 @@ export function App() {
     currentUser,
     undo,
     redo,
-    selectedObject,
+    handleGroupSelected,
+    handleUngroupSelected,
+    handleDeleteGroup,
+    selectedInstanceIds.length,
     selectedWallId,
     selectedFloorZoneId,
     activeTool,
@@ -823,7 +1086,7 @@ export function App() {
       });
       setCurrentSceneId(loaded.id || id);
       setSceneTitle(loaded.title || 'Зареден проект');
-      setSelectedInstanceId(null);
+      setSelectedInstanceIds([]);
       setSelectedWallId(null);
       setSelectedOpeningId(null);
       setSelectedStandaloneOpeningId(null);
@@ -864,7 +1127,7 @@ export function App() {
     });
     setCurrentSceneId(undefined);
     setSceneTitle('Нов интериорен проект');
-    setSelectedInstanceId(null);
+    setSelectedInstanceIds([]);
     setSelectedWallId(null);
     setSelectedOpeningId(null);
     setSelectedStandaloneOpeningId(null);
@@ -1074,7 +1337,7 @@ export function App() {
 
   // Селекция на повърхности (стени / подови зони)
   const handleSelectSurface = (target: SurfaceTarget, additive: boolean) => {
-    setSelectedInstanceId(null);
+    setSelectedInstanceIds([]);
     setSelectedStandaloneOpeningId(null);
 
     if (target.kind === 'wall') {
@@ -1318,7 +1581,7 @@ export function App() {
       }),
       true
     );
-    setSelectedInstanceId(newObj.instanceId);
+    setSelectedInstanceIds([newObj.instanceId]);
     setSelectedWallId(null);
     setSelectedFloorZoneId(null);
     setSelectedSurfaces([]);
@@ -1480,7 +1743,7 @@ export function App() {
       }),
       true
     );
-    setSelectedInstanceId(newObj.instanceId);
+    setSelectedInstanceIds([newObj.instanceId]);
     setParametricModalOpen(false);
     setActiveTool('move');
     showStatus(`Създаден параметричен модул: ${name}`);
@@ -1914,6 +2177,7 @@ export function App() {
             textures={textures}
             sceneObjects={sceneObjects}
             selectedInstanceId={selectedInstanceId}
+            selectedInstanceIds={selectedInstanceIds}
             selectedWallId={selectedWallId}
             selectedOpeningId={selectedOpeningId}
             selectedStandaloneOpeningId={selectedStandaloneOpeningId}
@@ -1951,19 +2215,11 @@ export function App() {
                 handleSelectCatalogModel(foundModel, position);
               }
             }}
-            onSelectObject={(id) => {
-              setSelectedInstanceId(id);
-              if (id) {
-                setSelectedWallId(null);
-                setSelectedFloorZoneId(null);
-                setSelectedStandaloneOpeningId(null);
-                setSelectedSurfaces([]);
-              }
-            }}
+            onSelectObject={handleSelectObject}
             onSelectWall={(wallId) => {
               setSelectedWallId(wallId);
               if (wallId) {
-                setSelectedInstanceId(null);
+                setSelectedInstanceIds([]);
                 setSelectedFloorZoneId(null);
                 setSelectedStandaloneOpeningId(null);
               }
@@ -2014,12 +2270,12 @@ export function App() {
             onSelectOpening={(wallId, openingId) => {
               setSelectedWallId(wallId);
               setSelectedOpeningId(openingId);
-              setSelectedInstanceId(null);
+              setSelectedInstanceIds([]);
             }}
             onSelectStandaloneOpening={(openingId) => {
               setSelectedStandaloneOpeningId(openingId);
               if (openingId) {
-                setSelectedInstanceId(null);
+                setSelectedInstanceIds([]);
                 setSelectedWallId(null);
                 setSelectedFloorZoneId(null);
               }
@@ -2027,7 +2283,7 @@ export function App() {
             onSelectFloorZone={(zoneId) => {
               setSelectedFloorZoneId(zoneId);
               if (zoneId) {
-                setSelectedInstanceId(null);
+                setSelectedInstanceIds([]);
                 setSelectedWallId(null);
                 setSelectedStandaloneOpeningId(null);
               }
@@ -2082,6 +2338,27 @@ export function App() {
                 ),
               }));
             }}
+            onGroupTransformChange={(updates: GroupTransformUpdate[]) => {
+              const updateMap = new Map(
+                updates.map((u) => [u.instanceId, u])
+              );
+              setSceneState(
+                (curr) => ({
+                  ...curr,
+                  objects: curr.objects.map((o) => {
+                    const u = updateMap.get(o.instanceId);
+                    if (!u || o.locked) return o;
+                    return {
+                      ...o,
+                      position: u.position,
+                      rotation: u.rotation,
+                      scale: u.scale,
+                    };
+                  }),
+                }),
+                true
+              );
+            }}
           />
         </main>
 
@@ -2097,6 +2374,7 @@ export function App() {
           selectedStandaloneOpening={selectedStandaloneOpening}
           selectedFloorZone={selectedFloorZone}
           selectedObject={selectedObject}
+          selectedInstanceIds={selectedInstanceIds}
           selectedModel={selectedModel}
           discoveredMaterialSlots={
             selectedObject
@@ -2457,7 +2735,13 @@ export function App() {
               true
             );
           }}
-          onSelectInstance={setSelectedInstanceId}
+          onSelectInstance={handleSelectObject}
+          onGroupSelected={handleGroupSelected}
+          onUngroupSelected={handleUngroupSelected}
+          onRotateGroupYBy={handleRotateGroupYBy}
+          onToggleLockGroup={handleToggleLockGroup}
+          onDuplicateGroup={handleDuplicateGroup}
+          onDeleteGroup={handleDeleteGroup}
           onTransformChange={(instanceId, position, rotation, scale) => {
             setSceneState((curr) => ({
               ...curr,
@@ -2469,6 +2753,10 @@ export function App() {
             }));
           }}
           onRotateYBy={(deg) => {
+            if (selectedInstanceIds.length > 1) {
+              handleRotateGroupYBy(deg);
+              return;
+            }
             if (!selectedObject || selectedObject.locked) return;
             const deltaRad = (deg * Math.PI) / 180;
             const nextRot: [number, number, number] = [
@@ -2503,6 +2791,10 @@ export function App() {
             );
           }}
           onToggleLockSelected={() => {
+            if (selectedInstanceIds.length > 1) {
+              handleToggleLockGroup();
+              return;
+            }
             if (!selectedObject) return;
             setSceneState(
               (curr) => ({
@@ -2517,10 +2809,16 @@ export function App() {
             );
           }}
           onDuplicateSelected={() => {
+            if (selectedInstanceIds.length > 1) {
+              handleDuplicateGroup();
+              return;
+            }
             if (!selectedObject) return;
             const copy: SceneObject = {
               ...selectedObject,
               instanceId: `inst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              groupId: undefined,
+              groupName: undefined,
               locked: false,
               position: [
                 selectedObject.position[0] + 0.4,
@@ -2535,9 +2833,13 @@ export function App() {
               }),
               true
             );
-            setSelectedInstanceId(copy.instanceId);
+            setSelectedInstanceIds([copy.instanceId]);
           }}
           onDeleteSelected={() => {
+            if (selectedInstanceIds.length > 1) {
+              handleDeleteGroup();
+              return;
+            }
             if (!selectedObject) return;
             setSceneState(
               (curr) => ({
@@ -2548,7 +2850,7 @@ export function App() {
               }),
               true
             );
-            setSelectedInstanceId(null);
+            setSelectedInstanceIds([]);
           }}
           onUpdateObjectMaterial={(
             instanceId: string,
